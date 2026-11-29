@@ -103,10 +103,10 @@ mod tests {
         let c = Constant::sigma_parse_bytes(&constant_bytes).unwrap();
         assert_eq!(c, expected);
 
-        // The same constant segregated in a v3 tree (the conformance vector
-        // `SOption.nonzero_data_tag`, header size bit cleared) hydrates as
-        // Some(5) through the versioned tree-parse path.
-        let tree_bytes = base16::decode("130128020a7300").unwrap();
+        // The same constant segregated in a sized v3 tree whose root is
+        // `sigmaProp(isDefined(c0))` hydrates as Some(5) through the versioned
+        // tree-parse path.
+        let tree_bytes = base16::decode("1b080128020ad1e67300").unwrap();
         let tree = crate::ergo_tree::ErgoTree::sigma_parse_bytes(&tree_bytes).unwrap();
         assert_eq!(tree.get_constants().unwrap().as_slice(), &[expected]);
     }
