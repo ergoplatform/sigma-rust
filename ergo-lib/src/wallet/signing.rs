@@ -173,12 +173,12 @@ pub fn sign_reduced_transaction(
     reduced_tx: ReducedTransaction,
     tx_hints: Option<&TransactionHintsBag>,
 ) -> Result<Transaction, TxSigningError> {
+    reduced_tx.validate()?;
     let tx = reduced_tx.unsigned_tx.clone();
     let message_to_sign = tx.bytes_to_sign()?;
+    let inputs = reduced_tx.reduced_inputs();
     let signed_inputs = tx.inputs.enumerated().try_mapped(|(idx, input)| {
-        let inputs = reduced_tx.reduced_inputs();
-
-        // `idx` is valid since it's indexing over `tx.inputs`
+        // validate() checked that every unsigned input has a reduction.
         #[allow(clippy::unwrap_used)]
         let reduced_input = inputs.get(idx).unwrap();
         let mut hints_bag = HintsBag::empty();
@@ -326,7 +326,7 @@ mod tests {
 
         #[test]
         fn test_tx_signing(secrets in vec(any::<DlogProverInput>(), 3..10)) {
-            let mut boxes_to_spend: Vec<ErgoBox> = secrets.iter().map(|secret|{
+            let mut boxes_to_spend: Vec<ErgoBox> = secrets.iter().enumerate().map(|(i, secret)|{
                 let pk = secret.public_image();
                 let tree = ErgoTree::try_from(Expr::Const(pk.into())).unwrap();
                 ErgoBox::new(BoxValue::SAFE_USER_MIN,
@@ -335,7 +335,7 @@ mod tests {
                              NonMandatoryRegisters::empty(),
                              0,
                              TxId::zero(),
-                             0).unwrap()
+                             i as u16).unwrap()
             }).collect();
             let prover = Rc::new(TestProver {
                 secrets: secrets.clone().into_iter().map(PrivateInput::DlogProverInput).collect(),
