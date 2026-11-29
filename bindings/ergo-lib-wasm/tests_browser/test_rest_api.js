@@ -206,14 +206,15 @@ it('node REST helpers: proof collection rethrows local errors unchanged without 
 // web APIs, thus requiring a web browser to run.
 
 it('node REST API: peer_discovery endpoint', async () => {
-    const seeds = get_ergo_node_seeds();
-    // Limit to 150 simultaneous HTTP requests and search for peers for 140 seconds (remember
-    // there's an unavoidable waiting time of 80 seconds, to give Chrome time to relinquish failed
-    // preflight requests)
-    let is_chrome = true;
-    let active_peers = await ergo_wasm.peer_discovery(seeds, 20, 200, is_chrome);
-    assert(active_peers.len() > 0);
-    console.log("Number active peers:", active_peers.len(), ". First active peer: ", active_peers.get(0).href);
+    await with_peer_discovery_fixture(async (seeds, requests) => {
+        const info = await ergo_wasm.get_info(new ergo_wasm.NodeConf(new URL("http://127.0.0.2:9053")));
+        expect(info.is_at_least_version_4_0_100()).to.equal(true);
+        const active_peers = await ergo_wasm.peer_discovery(seeds, 6, 185, true);
+        // Seeds are deliberately excluded from the discovery result.
+        expect(peer_hosts(active_peers)).to.deep.equal(["127.0.0.3:9053"]);
+        expect(requests).to.include("127.0.0.3:9053/info");
+        expect(requests).to.include("127.0.0.3:9053/peers/all");
+    });
 });
 
 it('node REST API: peer_discovery endpoint (INCREMENTAL VERSION)', async () => {
@@ -414,6 +415,48 @@ function fixture_node_error(message) {
     const error = new Error(message);
     error.name = "NodeError";
     return error;
+}
+
+function peer_hosts(peers) {
+    return Array.from({ length: peers.len() }, (_, i) => peers.get(i).host).sort();
+}
+
+// Exercise the real WASM discovery implementation and JSON decoding against a
+// bounded topology of two seeds and one neighbor. Public mainnet availability
+// is not a CI invariant.
+// The separate get_info integration test still uses the actual devnet service.
+async function with_peer_discovery_fixture(test) {
+    const original_fetch = window.fetch;
+    const requests = [];
+    window.fetch = async (input, options) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (!["127.0.0.2:9053", "127.0.0.3:9053", "127.0.0.4:9053"].includes(url.host)) {
+            return original_fetch.call(window, input, options);
+        }
+        requests.push(url.host + url.pathname);
+        console.log("discovery fixture request", url.host + url.pathname);
+        let body;
+        if (url.pathname === "/info") {
+            await new Promise(resolve => setTimeout(resolve, 30));
+            body = { name: "peer-discovery-fixture", appVersion: "5.0.0" };
+        } else if (url.pathname === "/peers/all") {
+            body = url.hostname !== "127.0.0.3" ? [{
+                address: "/127.0.0.3:9030", lastMessage: 0, lastHandshake: 0,
+                name: "fixture-neighbor", connectionType: null,
+            }] : [];
+        } else {
+            throw new Error(`Unexpected discovery fixture request: ${url.href}`);
+        }
+        const response = new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+        // reqwest reads the final response URL just as it would after real fetch.
+        Object.defineProperty(response, "url", { value: url.href });
+        return response;
+    };
+    try {
+        await test([new URL("http://127.0.0.2:9030"), new URL("http://127.0.0.4:9030")], requests);
+    } finally {
+        window.fetch = original_fetch;
+    }
 }
 
 function get_ergo_node_seeds() {

@@ -184,53 +184,6 @@ async fn peer_discovery_impl_chrome(
     'loop_: while let Some(n) = combined_stream.next().await {
         match n {
             C::RxMsg(p) => {
-                // Try pushing as many peers as can be allowed in the (tx_node_request, rx_node_request) channel
-                while let Some(peer) = pending_requests.pop() {
-                    let mut url = peer.get_url().clone();
-                    #[allow(clippy::unwrap_used)]
-                    url.set_port(None).unwrap();
-                    let room_for_requests = (max_parallel_requests > chrome_request_count)
-                        && max_parallel_requests - chrome_request_count >= 2;
-                    let peers_all = if let NodeRequest::PeersAll(_) = peer {
-                        true
-                    } else {
-                        false
-                    };
-                    if peers_all || !visited_peers.contains(&url) {
-                        if room_for_requests {
-                            match tx_node_request.try_send(peer.clone()) {
-                                Ok(_) => {
-                                    chrome_request_count += 2;
-                                    if !peers_all {
-                                        count += 1;
-                                    }
-                                    //console_log!(
-                                    //    "Adding {}. count: {}, chrome count: {}, # visited: {}, visited_active: {}",
-                                    //    url.to_string(),
-                                    //    count,
-                                    //    chrome_request_count,
-                                    //    visited_peers.len(),
-                                    //    active_peers.len(),
-                                    //);
-                                    visited_peers.insert(url);
-                                }
-                                Err(e) => {
-                                    // Push it back on the stack, try again later.
-                                    if e.is_full() {
-                                        pending_requests.push(peer);
-                                        break;
-                                    } else if e.is_disconnected() {
-                                        return Err(PeerDiscoveryError::MpscSender);
-                                    }
-                                    unreachable!()
-                                }
-                            }
-                        } else {
-                            pending_requests.push(peer);
-                            break;
-                        }
-                    }
-                }
                 match p {
                     Msg::AddActiveNode(mut url) => {
                         #[allow(clippy::unwrap_used)]
@@ -326,6 +279,55 @@ async fn peer_discovery_impl_chrome(
                                     .into_iter()
                                     .map(|p| NodeRequest::Info(p.addr.as_http_url())),
                             );
+                        }
+                    }
+                }
+                // Handle the response before pumping its follow-up requests.
+                // Otherwise the last /info response can leave /peers/all queued
+                // with no further message available to wake the dispatcher.
+                while let Some(peer) = pending_requests.pop() {
+                    let mut url = peer.get_url().clone();
+                    #[allow(clippy::unwrap_used)]
+                    url.set_port(None).unwrap();
+                    let room_for_requests = (max_parallel_requests > chrome_request_count)
+                        && max_parallel_requests - chrome_request_count >= 2;
+                    let peers_all = if let NodeRequest::PeersAll(_) = peer {
+                        true
+                    } else {
+                        false
+                    };
+                    if peers_all || !visited_peers.contains(&url) {
+                        if room_for_requests {
+                            match tx_node_request.try_send(peer.clone()) {
+                                Ok(_) => {
+                                    chrome_request_count += 2;
+                                    if !peers_all {
+                                        count += 1;
+                                    }
+                                    //console_log!(
+                                    //    "Adding {}. count: {}, chrome count: {}, # visited: {}, visited_active: {}",
+                                    //    url.to_string(),
+                                    //    count,
+                                    //    chrome_request_count,
+                                    //    visited_peers.len(),
+                                    //    active_peers.len(),
+                                    //);
+                                    visited_peers.insert(url);
+                                }
+                                Err(e) => {
+                                    // Push it back on the stack, try again later.
+                                    if e.is_full() {
+                                        pending_requests.push(peer);
+                                        break;
+                                    } else if e.is_disconnected() {
+                                        return Err(PeerDiscoveryError::MpscSender);
+                                    }
+                                    unreachable!()
+                                }
+                            }
+                        } else {
+                            pending_requests.push(peer);
+                            break;
                         }
                     }
                 }
