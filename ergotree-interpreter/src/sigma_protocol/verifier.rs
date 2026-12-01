@@ -316,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn soft_fork_version_gate_also_applies_to_direct_reduction() {
+    fn soft_fork_direct_reduction_preserves_the_future_version_body() {
         let tree = ErgoTree::new(
             ErgoTreeHeader::new(0x0c).unwrap(),
             &Constant::from(SigmaProp::new(SigmaBoolean::TrivialProp(false))).into(),
@@ -328,8 +328,18 @@ mod tests {
         ctx.pre_header.version = 5;
         assert_eq!(
             reduce_to_crypto(&tree, &ctx).unwrap().sigma_prop,
-            SigmaBoolean::TrivialProp(true)
+            SigmaBoolean::TrivialProp(false)
         );
+        // Acceptance is a verifier policy, not the raw reduction result.
+        assert!(
+            TestVerifier
+                .verify(&tree, &ctx, ProofBytes::Empty, &[])
+                .unwrap()
+                .result
+        );
+        assert!(TestProver { secrets: vec![] }
+            .prove(&tree, &ctx, &[], &HintsBag::empty())
+            .is_err());
     }
 
     #[test]
@@ -338,6 +348,40 @@ mod tests {
         for version in 1..=7 {
             assert!(ErgoTreeHeader::new(version).is_err());
             assert!(ErgoTree::sigma_parse_bytes(&[version, 0x08, 0xce]).is_err());
+        }
+    }
+
+    #[test]
+    fn soft_fork_unknown_method_type_requires_rule_1010() {
+        use ergotree_ir::serialization::SigmaSerializable;
+        use ergotree_ir::soft_fork::{RuleStatus, SigmaValidationSettings};
+        let bytes = [0x08, 0x06, 0xdc, 0x6c, 0x01, 0xa7, 0x01, 0xa7];
+        let tree = ErgoTree::sigma_parse_bytes(&bytes).unwrap();
+        assert_eq!(tree.sigma_serialize_bytes().unwrap(), bytes);
+        let mut ctx = force_any_val::<Context>();
+        let prover = TestProver { secrets: vec![] };
+        for activated in 1..=4 {
+            ctx.pre_header.version = activated + 1;
+            for (rule, status, accepted) in [
+                (1010, RuleStatus::Changed(vec![108]), true),
+                (1010, RuleStatus::Changed(vec![109]), false),
+                (1008, RuleStatus::Replaced(1108), false),
+                (1018, RuleStatus::Replaced(1118), false),
+            ] {
+                ctx.validation_settings = SigmaValidationSettings::default().updated(rule, status);
+                assert_eq!(reduce_to_crypto(&tree, &ctx).is_ok(), accepted);
+                assert_eq!(
+                    TestVerifier
+                        .verify(&tree, &ctx, ProofBytes::Empty, &[])
+                        .map(|r| r.result)
+                        .unwrap_or(false),
+                    accepted
+                );
+                assert_eq!(
+                    prover.prove(&tree, &ctx, &[], &HintsBag::empty()).is_ok(),
+                    accepted
+                );
+            }
         }
     }
 

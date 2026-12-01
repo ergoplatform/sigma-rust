@@ -23,6 +23,9 @@ pub enum SoftForkError {
     /// Type has no methods
     #[error("Type with code {0:?} has no methods container")]
     NoMethods(TypeCode),
+    /// Unknown receiver type ID in a method/property call (validation rule 1010).
+    #[error("Type with code {0} has no methods container")]
+    UnknownTypeWithMethods(u8),
     /// Unknown method ID for given type code
     #[error("No method id {0:?} found in type companion with type id {1:?} ")]
     UnknownMethodId(MethodId, u8),
@@ -170,7 +173,7 @@ impl SigmaValidationSettings {
                 }
             }
             SoftForkError::NotSerializable(_) => 1009,
-            SoftForkError::NoMethods(_) => 1010,
+            SoftForkError::NoMethods(_) | SoftForkError::UnknownTypeWithMethods(_) => 1010,
             SoftForkError::UnknownMethodId(_, _) => {
                 if v6 {
                     1016
@@ -189,6 +192,7 @@ impl SigmaValidationSettings {
             Some(RuleStatus::Changed(codes)) => match error {
                 SoftForkError::InvalidPrimitiveType(code)
                 | SoftForkError::InvalidTypeCode(code)
+                | SoftForkError::UnknownTypeWithMethods(code)
                 | SoftForkError::InvalidOpCode(code) => codes.contains(code),
                 SoftForkError::NoMethods(code) => codes.contains(&code.value()),
                 SoftForkError::UnknownMethodId(method, tpe) => {

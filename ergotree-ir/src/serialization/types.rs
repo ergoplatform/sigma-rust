@@ -85,6 +85,15 @@ impl TypeCode {
         }
     }
 
+    /// Method receiver IDs are checked by the JVM's CheckTypeWithMethods,
+    /// including IDs which do not identify any known serialized type.
+    pub(crate) fn parse_method_receiver<R: SigmaByteRead>(
+        r: &mut R,
+    ) -> Result<Self, SigmaParsingError> {
+        let code = r.get_u8()?;
+        Ok(FromPrimitive::from_u8(code).ok_or(SoftForkError::UnknownTypeWithMethods(code))?)
+    }
+
     /// Unpack serialized tag byte. Returns Ok((container, embeddable_type)) if parsing is successful. If embeddable_type is None then need to read-ahead in byte-stream to obtain type
     fn unpack_tag(tag: u8) -> Result<(Option<Self>, Option<Self>), SigmaParsingError> {
         if tag < TypeCode::TUPLE_TYPECODE {

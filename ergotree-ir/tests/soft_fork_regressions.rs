@@ -99,3 +99,38 @@ fn unknown_primitive_codes_use_primitive_validation_rules() {
         }
     }
 }
+
+#[test]
+fn unknown_method_receiver_type_uses_rule_1010() {
+    use ergotree_ir::ergo_tree::ErgoTreeVersion;
+    use ergotree_ir::soft_fork::{RuleStatus, SigmaValidationSettings};
+
+    // Unknown type 108 has no method container. It is not a serialized SType
+    // failure (1008/1018); the JVM dispatches this through CheckTypeWithMethods.
+    let errors = [
+        MethodCall::sigma_parse_bytes(&[108, 1, 0xa7, 0]).unwrap_err(),
+        PropertyCall::sigma_parse_bytes(&[108, 1, 0xa7]).unwrap_err(),
+    ];
+    for error in errors {
+        for version in [
+            ErgoTreeVersion::V0,
+            ErgoTreeVersion::V3,
+            ErgoTreeVersion::parse_version(4),
+        ] {
+            assert!(SigmaValidationSettings::default()
+                .updated(1010, RuleStatus::Changed(vec![108]))
+                .is_soft_fork(&error, version));
+            assert!(SigmaValidationSettings::default()
+                .updated(1010, RuleStatus::Replaced(1110))
+                .is_soft_fork(&error, version));
+            assert!(!SigmaValidationSettings::default()
+                .updated(1010, RuleStatus::Changed(vec![109]))
+                .is_soft_fork(&error, version));
+            for wrong_rule in [1008, 1018] {
+                assert!(!SigmaValidationSettings::default()
+                    .updated(wrong_rule, RuleStatus::Replaced(1118))
+                    .is_soft_fork(&error, version));
+            }
+        }
+    }
+}

@@ -139,9 +139,10 @@ pub fn reduce_to_crypto(tree: &ErgoTree, ctx: &Context) -> Result<ReductionResul
             return Err(error.clone().into());
         }
     }
-    if crate::sigma_protocol::check_soft_fork_condition(tree, ctx)? {
-        return Ok(soft_fork_reduction());
-    }
+    // Reject versions which are not yet activated, but keep raw reduction
+    // separate from the verifier's acceptance of future-version scripts.
+    // JVM fullReduction still reduces a parsed V4 false body to false.
+    crate::sigma_protocol::check_soft_fork_condition(tree, ctx)?;
     ergotree_ir::soft_fork::try_soft_forkable(
         || match tree {
             ErgoTree::Unparsed { error, .. } => Err(error.clone().into()),
