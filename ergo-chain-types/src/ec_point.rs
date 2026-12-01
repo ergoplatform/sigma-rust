@@ -140,6 +140,14 @@ impl ScorexSerializable for EcPoint {
         let mut buf = [0; EcPoint::GROUP_SIZE];
         r.get_bytes_into(&mut buf[..])?;
         if buf[0] != 0 {
+            // A 33-byte encoding is compressed: only 0x02 / 0x03 are valid here, as in the reference
+            // (BouncyCastle `decodePoint`). sec1 also decodes its Compact tag 0x05.
+            if buf[0] != 0x02 && buf[0] != 0x03 {
+                return Err(ScorexParsingError::Misc(format!(
+                    "invalid point encoding: first byte {:#04x}",
+                    buf[0]
+                )));
+            }
             let pubkey = PublicKey::from_sec1_bytes(&buf[..]).map_err(|e| {
                 ScorexParsingError::Misc(format!("failed to parse PK from bytes: {:?}", e))
             })?;
@@ -187,5 +195,52 @@ mod tests {
             prop_assert_eq![scorex_serialize_roundtrip(&v), v];
         }
 
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod parse_first_byte_tests {
+    use super::*;
+
+    const GX: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+    fn encoding(first: u8) -> Vec<u8> {
+        let mut bytes = vec![first];
+        bytes.extend(base16::decode(GX).unwrap());
+        bytes
+    }
+
+    fn parse(first: u8) -> Result<EcPoint, ScorexParsingError> {
+        EcPoint::scorex_parse_bytes(&encoding(first))
+    }
+
+    // The reference (GroupElementSerializer: 0x00 -> identity, else BouncyCastle decodePoint on 33 bytes)
+    // accepts only 0x00, 0x02 and 0x03 as the first byte of a 33-byte encoding. sec1 also decodes its
+    // Compact tag 0x05 (k256: x with even y), which would make 0x05 || X a second encoding of 0x02 || X.
+    #[test]
+    fn only_00_02_03_first_bytes_parse() {
+        for first in 0u8..=255 {
+            let res = parse(first);
+            match first {
+                0x00 => assert!(is_identity(&res.unwrap()), "0x00 must give the identity"),
+                0x02 | 0x03 => {
+                    let point = res.unwrap();
+                    let expected = if first == 0x02 {
+                        generator()
+                    } else {
+                        -generator()
+                    };
+                    assert_eq!(point, expected, "first byte {first:#04x}");
+                    assert_eq!(point.scorex_serialize_bytes().unwrap(), encoding(first));
+                }
+                _ => assert!(res.is_err(), "first byte {first:#04x} must be rejected"),
+            }
+        }
+    }
+
+    #[test]
+    fn compact_tag_0x05_is_rejected() {
+        assert!(parse(0x05).is_err(), "0x05 must be rejected");
     }
 }
