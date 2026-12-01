@@ -19,6 +19,12 @@ use ergotree_ir::mir::constant::Constant;
 use ergotree_ir::serialization::{SigmaParsingError, SigmaSerializable, SigmaSerializationError};
 use thiserror::Error;
 
+/// Bytes a box candidate gains when it becomes an `ErgoBox` in a transaction: the 32-byte
+/// transaction id and the output index, a VLQ-encoded u16 of at most 3 bytes. The dust rule
+/// (`value >= full box size * min_value_per_byte`) measures the full box, and the builder does
+/// not know the output index, so the minimum value assumes the largest one.
+const MAX_BOX_REF_SIZE_BYTES: usize = 32 + 3;
+
 /// ErgoBoxCandidate builder errors
 #[derive(Error, PartialEq, Eq, Clone, Debug)]
 pub enum ErgoBoxCandidateBuilderError {
@@ -29,7 +35,8 @@ pub enum ErgoBoxCandidateBuilderError {
         error_value: BoxValue,
         /// minimum box value for that box size
         min_box_value: i64,
-        /// box size in bytes
+        /// box size in bytes the minimum is computed for (the candidate plus the tx id and the
+        /// largest output index)
         box_size_bytes: usize,
     },
 
@@ -126,9 +133,28 @@ impl ErgoBoxCandidateBuilder {
         Ok(b.sigma_serialize_bytes()?.len())
     }
 
-    /// Calculate minimal box value for the current box serialized size(in bytes)
+    /// Size in bytes of the box in a transaction (the candidate plus the tx id and the largest
+    /// output index), measured at the value it requires: the value's encoding is part of the size,
+    /// so starting from the smallest value the size is measured again at the implied value until
+    /// that value no longer grows.
+    fn calc_min_box_size_bytes(&self) -> Result<usize, ErgoBoxCandidateBuilderError> {
+        let mut b = self.build_box_unchecked()?;
+        b.value = BoxValue::MIN;
+        loop {
+            let box_size_bytes = b.sigma_serialize_bytes()?.len() + MAX_BOX_REF_SIZE_BYTES;
+            let value = (box_size_bytes as i64).saturating_mul(self.min_value_per_byte as i64);
+            match BoxValue::try_from(value) {
+                Ok(value) if value > b.value => b.value = value,
+                _ => return Ok(box_size_bytes),
+            }
+        }
+    }
+
+    /// Calculate minimal box value for the current box serialized size(in bytes), counting the
+    /// bytes the box gains in a transaction (tx id and the largest output index), as the dust
+    /// rule measures the full box
     pub fn calc_min_box_value(&self) -> Result<BoxValue, ErgoBoxCandidateBuilderError> {
-        let box_size_bytes = self.calc_box_size_bytes()?;
+        let box_size_bytes = self.calc_min_box_size_bytes()?;
 
         // Won't be overflowing an i64, so unwrap is safe.
         #[allow(clippy::unwrap_used)]
@@ -259,14 +285,15 @@ impl ErgoBoxCandidateBuilder {
 
         // Won't be overflowing an i64, so unwrap is safe.
         #[allow(clippy::unwrap_used)]
-        let min_box_value: i64 = box_size_bytes as i64 * self.min_value_per_byte as i64;
+        let min_box_value: i64 =
+            (box_size_bytes + MAX_BOX_REF_SIZE_BYTES) as i64 * self.min_value_per_byte as i64;
         if self.value.as_i64() >= min_box_value {
             Ok(b)
         } else {
             Err(ErgoBoxCandidateBuilderError::BoxValueTooLow {
                 error_value: self.value,
                 min_box_value,
-                box_size_bytes,
+                box_size_bytes: box_size_bytes + MAX_BOX_REF_SIZE_BYTES,
             })
         }
     }
