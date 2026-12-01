@@ -344,6 +344,89 @@ mod tests {
     }
 
     #[test]
+    fn test_min_box_value_covers_full_box() {
+        use ergotree_ir::chain::ergo_box::ErgoBox;
+        use ergotree_ir::chain::tx_id::TxId;
+        // The dust rule (the node's txDust, TransactionContext::validate) measures the full
+        // ErgoBox: the candidate plus the 32-byte tx id and the VLQ-encoded output index.
+        let full_size = |c: &ErgoBoxCandidate, index: u16| {
+            let b = ErgoBox::from_box_candidate(c, TxId::zero(), index).unwrap();
+            b.sigma_serialize_bytes().unwrap().len()
+        };
+        let per_byte = BoxValue::MIN_VALUE_PER_BOX_BYTE as u64;
+        let tree = ErgoTree::sigma_parse_bytes(
+            &base16::decode(
+                b"0008cd03600bd3ae6b722f3c4ab3e4dbb2d8410ea8d9c5cb41f7b3fc0a1a151a8ffad61b",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        // start values whose encoding is shorter than, as long as, and longer than the minimum's
+        let starts = [
+            10_800u64,
+            16_383,
+            16_384,
+            1_000_000,
+            1_000_000_000,
+            1_000_000_000_000_000,
+        ]
+        .map(|v| BoxValue::try_from(v).unwrap());
+        for with_token in [false, true] {
+            let mut first_min = None;
+            for start in starts {
+                let mut builder = ErgoBoxCandidateBuilder::new(start, tree.clone(), 1);
+                if with_token {
+                    builder.add_token(Token {
+                        token_id: "11".repeat(32).parse().unwrap(),
+                        amount: 1000u64.try_into().unwrap(),
+                    });
+                    builder.set_register_value(R4, vec![7u8; 20].into());
+                }
+                let min_value = builder.calc_min_box_value().unwrap();
+                // the same minimum from every start value
+                assert_eq!(
+                    *first_min.get_or_insert(min_value),
+                    min_value,
+                    "start {start:?}"
+                );
+                builder.set_value(min_value);
+                let built = builder.clone().build();
+                assert!(
+                    built.is_ok(),
+                    "start {start:?}: build() refuses the minimum: {built:?}"
+                );
+                let candidate = built.unwrap();
+                // the box valued at calc_min_box_value() is not dust at any output index
+                for index in [0u16, 127, 128, 16383, 16384, u16::MAX] {
+                    let size = full_size(&candidate, index) as u64;
+                    assert!(
+                        *min_value.as_u64() >= size * per_byte,
+                        "start {start:?}, index {index}: {min_value:?} < {size} bytes * {per_byte}"
+                    );
+                }
+                // the minimum is exact for the largest index, and build() refuses one less
+                let size = full_size(&candidate, u16::MAX);
+                assert_eq!(
+                    *min_value.as_u64(),
+                    size as u64 * per_byte,
+                    "start {start:?}"
+                );
+                let short = BoxValue::try_from(*min_value.as_u64() - 1).unwrap();
+                builder.set_value(short);
+                assert_eq!(
+                    builder.build(),
+                    Err(ErgoBoxCandidateBuilderError::BoxValueTooLow {
+                        error_value: short,
+                        min_box_value: min_value.as_i64(),
+                        box_size_bytes: size,
+                    }),
+                    "start {start:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_set_get_register_value() {
         let reg_value: Constant = 1i32.into();
         let mut builder =
