@@ -67,13 +67,12 @@ impl SigmaSerializable for Downcast {
         let input = Expr::sigma_parse(r)?;
         let tpe = SType::sigma_parse(r)?;
         if !input.tpe().is_numeric() {
-            return Err(InvalidArgumentError(format!(
+            return Err(SigmaParsingError::NodeRejected(format!(
                 "Downcast: expected input expression type to be numeric, got {:?}",
                 input.tpe()
-            ))
-            .into());
+            )));
         }
-        Ok(Downcast::new(input, tpe)?)
+        Downcast::new(input, tpe).map_err(|e| SigmaParsingError::NodeRejected(e.0))
     }
 }
 

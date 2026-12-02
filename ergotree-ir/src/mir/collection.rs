@@ -125,10 +125,9 @@ pub(crate) fn coll_sigma_parse<R: SigmaByteRead>(
         items.push(Expr::sigma_parse(r)?);
     }
     if !items.iter().all(|i| i.tpe() == elem_tpe) {
-        return Err(InvalidArgumentError(format!(
+        return Err(SigmaParsingError::NodeRejected(format!(
             "expected items to be of the same type {elem_tpe:?}, got {items:?}"
-        ))
-        .into());
+        )));
     }
     Ok(Collection::Exprs { elem_tpe, items })
 }

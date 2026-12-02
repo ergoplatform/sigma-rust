@@ -99,6 +99,12 @@ pub enum SigmaParsingError {
     /// Invalid argument on node creation
     #[error("Invalid argument: {0:?}")]
     InvalidArgument(#[from] InvalidArgumentError),
+    /// A node sigma-state refuses to build while parsing, with an `assert` or `require`
+    /// rather than a soft-fork rule (MethodCall without arguments in a v3+ tree, a collection
+    /// item of another type, a non-numeric cast). Like the JVM's `AssertionError` /
+    /// `IllegalArgumentException`, it escapes the size-flagged `Unparsed` fallback.
+    #[error("Node rejected at parse: {0}")]
+    NodeRejected(String),
     /// Unknown method ID for given type code
     #[error("No method id {0:?} found in type companion with type id {1:?} ")]
     UnknownMethodId(MethodId, u8),
@@ -198,7 +204,7 @@ impl SigmaParsingError {
                 | SigmaParsingError::Io(_)
                 | SigmaParsingError::VlqEncode(_)
                 | SigmaParsingError::DeserializeCallDepthExceeded(_)
-                | SigmaParsingError::InvalidArgument(_)
+                | SigmaParsingError::NodeRejected(_)
         )
     }
 }

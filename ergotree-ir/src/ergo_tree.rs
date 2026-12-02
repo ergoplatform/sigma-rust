@@ -1109,6 +1109,10 @@ mod tests {
             // soft-forkable type/opcode errors keep degrading (behavior unchanged)
             SigmaParsingError::NotSupported("SOption data"),
             SigmaParsingError::InvalidOpCode(0xff),
+            // unrelated constructor InvalidArgument keeps degrading to Unparsed
+            SigmaParsingError::InvalidArgument(crate::mir::expr::InvalidArgumentError(
+                "unrelated constructor mismatch".to_string(),
+            )),
         ];
         for e in &degrades {
             assert!(!e.escapes_sized_tree_degrade(), "should degrade: {e:?}");
@@ -1127,9 +1131,7 @@ mod tests {
             // nesting deeper than MaxTreeDepth (DeserializeCallDepthExceeded)
             SigmaParsingError::DeserializeCallDepthExceeded(111),
             // AST structural/type invariant failure (JVM IllegalArgumentException / AssertionError)
-            SigmaParsingError::InvalidArgument(crate::mir::expr::InvalidArgumentError(
-                "invalid operand type".to_string(),
-            )),
+            SigmaParsingError::NodeRejected("invalid operand type".to_string()),
         ];
         for e in &rejects {
             assert!(e.escapes_sized_tree_degrade(), "should reject: {e:?}");
@@ -1166,7 +1168,10 @@ mod tests {
         });
         let coll_body = bad_coll.sigma_serialize_bytes().unwrap();
         let coll_tree = wrap_sized_tree(SIZED_V1_HEADER, &coll_body);
-        assert!(ErgoTree::sigma_parse_bytes(&coll_tree).is_err());
+        assert!(matches!(
+            ErgoTree::sigma_parse_bytes(&coll_tree),
+            Err(SigmaParsingError::NodeRejected(_))
+        ));
 
         // 2. Sized v1 tree with non-numeric Upcast / Downcast must reject (not degrade)
         let bad_upcast = Expr::Upcast(Upcast {
@@ -1177,7 +1182,10 @@ mod tests {
             SIZED_V1_HEADER,
             &bad_upcast.sigma_serialize_bytes().unwrap(),
         );
-        assert!(ErgoTree::sigma_parse_bytes(&upcast_tree).is_err());
+        assert!(matches!(
+            ErgoTree::sigma_parse_bytes(&upcast_tree),
+            Err(SigmaParsingError::NodeRejected(_))
+        ));
 
         let bad_downcast = Expr::Downcast(Downcast {
             input: Box::new(1i64.into()),
@@ -1187,7 +1195,10 @@ mod tests {
             SIZED_V1_HEADER,
             &bad_downcast.sigma_serialize_bytes().unwrap(),
         );
-        assert!(ErgoTree::sigma_parse_bytes(&downcast_tree).is_err());
+        assert!(matches!(
+            ErgoTree::sigma_parse_bytes(&downcast_tree),
+            Err(SigmaParsingError::NodeRejected(_))
+        ));
 
         // 3. Sized v3 tree with empty-args MethodCall must reject (not degrade)
         let mut mc_body = Vec::new();
@@ -1202,7 +1213,29 @@ mod tests {
             w.put_u8(0).unwrap(); // args length = 0
         }
         let mc_tree = wrap_sized_tree(SIZED_V3_HEADER, &mc_body);
-        assert!(ErgoTree::sigma_parse_bytes(&mc_tree).is_err());
+        assert!(matches!(
+            ErgoTree::sigma_parse_bytes(&mc_tree),
+            Err(SigmaParsingError::NodeRejected(_))
+        ));
+
+        // 4. Sized v1 tree whose constructor fails with generic InvalidArgument (e.g. SizeOf(HEIGHT))
+        // must keep degrading to Unparsed rather than being rejected.
+        let mut sizeof_height_body = Vec::new();
+        {
+            let mut w = SigmaByteWriter::new(&mut sizeof_height_body, None);
+            OpCode::SIZE_OF.sigma_serialize(&mut w).unwrap();
+            Expr::GlobalVars(crate::mir::global_vars::GlobalVars::Height)
+                .sigma_serialize(&mut w)
+                .unwrap();
+        }
+        let sizeof_height_tree = wrap_sized_tree(SIZED_V1_HEADER, &sizeof_height_body);
+        assert!(matches!(
+            ErgoTree::sigma_parse_bytes(&sizeof_height_tree),
+            Ok(ErgoTree::Unparsed {
+                error: ErgoTreeError::SigmaParsingError(SigmaParsingError::InvalidArgument(_)),
+                ..
+            })
+        ));
     }
 
     #[test]

@@ -36,10 +36,9 @@ impl SigmaSerializable for MethodCall {
         let obj = Expr::sigma_parse(r)?;
         let args = Vec::<Expr>::sigma_parse(r)?;
         if r.tree_version() >= crate::ergo_tree::ErgoTreeVersion::V3 && args.is_empty() {
-            return Err(crate::mir::expr::InvalidArgumentError(
+            return Err(SigmaParsingError::NodeRejected(
                 "MethodCall: args must be non-empty in ErgoTree v3+".into(),
-            )
-            .into());
+            ));
         }
         let arg_types = args.iter().map(|arg| arg.tpe()).collect();
         let method = SMethod::from_ids(type_id, method_id)?.specialize_for(obj.tpe(), arg_types)?;
