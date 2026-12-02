@@ -8,6 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::mir::expr::InvalidArgumentError;
+use crate::serialization::jvm_string::jvm_string;
 use crate::serialization::sigma_byte_reader::SigmaByteRead;
 use crate::serialization::sigma_byte_writer::SigmaByteWrite;
 use crate::serialization::SigmaParsingError;
@@ -41,12 +42,12 @@ impl STypeVar {
     /// taken; one whose text is longer than 255 bytes cannot be written.
     ///
     /// Mirrors the JVM `TypeSerializer` (`new String(bytes, UTF_8)`): a non-UTF8 name is
-    /// lossily decoded -- malformed bytes become U+FFFD, matching the JVM's substitution
-    /// byte-for-byte (see [`jvm_lossy_utf8`]) -- and stored canonicalized, rather than
-    /// rejected. (`Result` is kept for API stability; this no longer errors.)
+    /// decoded as the JVM decodes it -- malformed bytes become U+FFFD by the JDK's rule
+    /// (`jvm_string`) -- and stored as that text's bytes, rather than rejected. (`Result`
+    /// is kept for API stability; this no longer errors.)
     pub fn new_from_bytes(bytes: Vec<u8>) -> Result<Self, InvalidArgumentError> {
         Ok(Self {
-            name_bytes: jvm_lossy_utf8(&bytes),
+            name_bytes: jvm_string(&bytes).into_bytes(),
         })
     }
 
@@ -72,56 +73,6 @@ impl STypeVar {
         #[allow(clippy::unwrap_used)]
         STypeVar::new_from_str("OV").unwrap()
     }
-}
-
-/// Lossily decodes `bytes` as UTF-8 the way the JVM `new String(bytes, UTF_8)` does,
-/// returning the canonical UTF-8 bytes (valid input is returned unchanged).
-///
-/// Deliberately NOT `String::from_utf8_lossy`: Rust replaces per the Unicode
-/// "substitution of maximal subparts" rule, whereas the JVM replaces an entire
-/// *attempted* multibyte sequence -- a valid lead byte plus the following continuation
-/// bytes, up to the sequence's expected length -- with a single U+FFFD. They diverge on,
-/// e.g., `ed a0 80` (a UTF-16 surrogate encoded in UTF-8): the JVM yields one U+FFFD,
-/// `from_utf8_lossy` yields three. Matching the JVM keeps the re-serialized name -- and
-/// thus the tree bytes and script hash -- identical across implementations.
-fn jvm_lossy_utf8(bytes: &[u8]) -> Vec<u8> {
-    const REPLACEMENT: [u8; 3] = [0xEF, 0xBF, 0xBD]; // U+FFFD in UTF-8
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b < 0x80 {
-            out.push(b); // ASCII
-            i += 1;
-            continue;
-        }
-        // Expected total length for a valid lead byte. 0xC0/0xC1 and 0xF5..=0xFF are
-        // never valid leads; a stray continuation (0x80..=0xBF) is not a lead either.
-        let expected = match b {
-            0xC2..=0xDF => 2,
-            0xE0..=0xEF => 3,
-            0xF0..=0xF4 => 4,
-            _ => 0,
-        };
-        if expected == 0 {
-            out.extend_from_slice(&REPLACEMENT); // one byte, one replacement
-            i += 1;
-            continue;
-        }
-        // Take the lead + following continuation bytes, up to `expected` total.
-        let mut j = i + 1;
-        while j < bytes.len() && j - i < expected && (0x80..=0xBF).contains(&bytes[j]) {
-            j += 1;
-        }
-        let seq = &bytes[i..j];
-        if seq.len() == expected && core::str::from_utf8(seq).is_ok() {
-            out.extend_from_slice(seq); // a complete, valid char -- bytes unchanged
-        } else {
-            out.extend_from_slice(&REPLACEMENT); // one replacement for the attempt
-        }
-        i = j;
-    }
-    out
 }
 
 impl SigmaSerializable for STypeVar {
@@ -185,9 +136,9 @@ mod tests {
     #[test]
     fn name_jvm_lossy_substitution() {
         // A non-UTF8 name must canonicalize exactly as the JVM `new String(bytes, UTF_8)`
-        // does, so the re-serialized name (-> tree bytes -> script hash) matches. Oracle:
-        // sigma-state 6.0.3 / Java 17 (SANTA byte-exactness table). `from_utf8_lossy` would
-        // differ on the surrogate `ed a0 80` (3 U+FFFD vs the JVM's 1).
+        // does, so the re-serialized name (-> tree bytes -> script hash) matches. Oracle of
+        // the first five rows: sigma-state 6.0.3 / Java 17 (SANTA byte-exactness table).
+        // `from_utf8_lossy` would differ on the surrogate `ed a0 80` (3 U+FFFD vs the JVM's 1).
         // (input bytes, JVM canonical name bytes)
         let cases: &[(&[u8], &[u8])] = &[
             (&[0xff], &[0xef, 0xbf, 0xbd]),
@@ -195,6 +146,25 @@ mod tests {
             (&[0xc0, 0x80], &[0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd]),
             (&[0xed, 0xa0, 0x80], &[0xef, 0xbf, 0xbd]),
             (&[0x61, 0xff, 0x62], &[0x61, 0xef, 0xbf, 0xbd, 0x62]),
+            // an overlong form and a value above U+10FFFF: each byte is replaced (OpenJDK 8, 17
+            // and 21, and sigma-state 6.0.7 writing the name back)
+            (&[0xe0, 0x80], &[0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd]),
+            (
+                &[0xe0, 0x80, 0x80],
+                &[0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd],
+            ),
+            (
+                &[0xf0, 0x80, 0x80, 0x80],
+                &[
+                    0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd,
+                ],
+            ),
+            (
+                &[0xf4, 0x90, 0x80, 0x80],
+                &[
+                    0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd,
+                ],
+            ),
         ];
         for (input, expected_name) in cases {
             let tv = STypeVar::new_from_bytes(input.to_vec()).unwrap();
@@ -206,6 +176,39 @@ mod tests {
                 "input {:02x?}",
                 input
             );
+        }
+    }
+
+    #[test]
+    fn two_names_are_one_type_as_their_text_is() {
+        // A name is its text: two names whose bytes decode to one text name one type, and are
+        // written back as that text. sigma-state 6.0.7: `EQ` of two `Coll[T]()` of these names
+        // parses and writes the names back as below. (It refuses `EQ` over two DIFFERENT names;
+        // this crate's parser does not check `EQ`'s operand types, so those rows are not here)
+        use crate::ergo_tree::ErgoTreeVersion;
+        use crate::mir::expr::Expr;
+        use crate::serialization::sigma_byte_reader::{from_bytes, SigmaByteRead};
+        let coll = |name: &str| alloc::format!("830067{:02x}{name}", name.len() / 2);
+        let (r1, r3, r4) = ("efbfbd", "efbfbdefbfbdefbfbd", "efbfbdefbfbdefbfbdefbfbd");
+        let rows = [
+            ("54", "54", ("54", "54")),
+            ("e08080", "ffffff", (r3, r3)),
+            ("f4908080", "ffffffff", (r4, r4)),
+            ("eda080", "ff", (r1, r1)),
+        ];
+        for version in [ErgoTreeVersion::V0, ErgoTreeVersion::V3] {
+            for (left, right, written) in &rows {
+                let bytes =
+                    base16::decode(alloc::format!("93{}{}", coll(left), coll(right)).as_bytes())
+                        .unwrap();
+                let parsed = from_bytes(&bytes).with_tree_version(version, Expr::sigma_parse);
+                let (l, r) = written;
+                assert_eq!(
+                    base16::encode_lower(&parsed.unwrap().sigma_serialize_bytes().unwrap()),
+                    alloc::format!("93{}{}", coll(l), coll(r)),
+                    "{left} {right}"
+                );
+            }
         }
     }
 
@@ -238,6 +241,34 @@ mod name_length_tests {
         let bytes = tv.sigma_serialize_bytes().unwrap();
         assert_eq!(bytes[0], 255);
         assert_eq!(&bytes[1..], &[b'a'; 255][..]);
+    }
+
+    /// A decoded name's text can be longer than its bytes: a malformed byte becomes the three of
+    /// U+FFFD, so 86 bytes of `FF` are a text of 258. The reader takes it (sigma-state 6.0.7
+    /// parses it) and the writer refuses it, as `putUByte` does
+    #[test]
+    fn a_decoded_text_of_255_bytes_is_written_and_a_longer_one_refused() {
+        let with_ff = |a: usize| [vec![b'a'; a], vec![0xff]].concat();
+        for (name, wire, text_len) in [
+            ("ff85", vec![0xff; 85], 255),
+            ("mix255", with_ff(252), 255),
+            ("mix256", with_ff(253), 256),
+            ("ff86", vec![0xff; 86], 258),
+            ("ff255", vec![0xff; 255], 765),
+        ] {
+            let mut wire_with_len = vec![wire.len() as u8];
+            wire_with_len.extend_from_slice(&wire);
+            let tv = STypeVar::sigma_parse_bytes(&wire_with_len).unwrap();
+            assert_eq!(tv.as_string().len(), text_len, "{name}");
+            let written = tv.sigma_serialize_bytes();
+            if text_len <= 255 {
+                let bytes = written.unwrap();
+                assert_eq!(bytes[0] as usize, text_len, "{name}");
+                assert_eq!(&bytes[1..], tv.as_string().as_bytes(), "{name}");
+            } else {
+                assert!(refused(&written), "{name}: {written:?}");
+            }
+        }
     }
 
     #[test]
