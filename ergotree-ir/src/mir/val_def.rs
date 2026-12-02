@@ -50,9 +50,7 @@ impl ValId {
     ) -> Result<Self, SigmaParsingError> {
         let id = r.get_u32()?;
         if id > i32::MAX as u32 {
-            return Err(SigmaParsingError::Misc(alloc::format!(
-                "ValDef id {id} exceeds Int.MaxValue (getUIntExact)"
-            )));
+            return Err(SigmaParsingError::ExceedsIntMax("ValDef id", id));
         }
         Ok(ValId(id))
     }
@@ -134,7 +132,10 @@ mod tests {
             ValId::sigma_parse_exact(&mut from_bytes(&accept[..])).unwrap(),
             ValId(0x7fff_ffff)
         );
-        assert!(ValId::sigma_parse_exact(&mut from_bytes(&reject[..])).is_err());
+        assert_eq!(
+            ValId::sigma_parse_exact(&mut from_bytes(&reject[..])),
+            Err(SigmaParsingError::ExceedsIntMax("ValDef id", 0x8000_0000))
+        );
         assert_eq!(
             ValId::sigma_parse(&mut from_bytes(&reject[..])).unwrap(),
             ValId(0x8000_0000)
