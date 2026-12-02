@@ -403,6 +403,32 @@ pub enum BinaryOp {
     ConcatColl,
 }
 
+impl BinaryOp {
+    /// Source symbol of a bitwise or shift operator, `None` for any other operator.
+    pub fn bitwise_symbol(&self) -> Option<&'static str> {
+        match self {
+            BinaryOp::BitAnd => Some("&"),
+            BinaryOp::BitOr => Some("|"),
+            BinaryOp::BitXor => Some("^"),
+            BinaryOp::Shl => Some("<<"),
+            BinaryOp::Shr => Some(">>"),
+            BinaryOp::UShr => Some(">>>"),
+            _ => None,
+        }
+    }
+}
+
+/// Error text for a bitwise operator (`&`, `|`, `^`, `~`, `<<`, `>>`, `>>>`).
+/// The reference compiler (sigmastate 6.0.x) only compiles `^` on two
+/// Booleans. It refuses every other use, and nodes cannot evaluate BitOp or
+/// BitInversion trees, so a script built from one could never be spent.
+pub fn unsupported_bitwise_msg(symbol: &str) -> String {
+    format!(
+        "operator `{}` is not supported here: the reference compiler refuses it and nodes cannot evaluate the resulting tree (only `^` on two Booleans compiles)",
+        symbol
+    )
+}
+
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum GlobalVars {
     Height,

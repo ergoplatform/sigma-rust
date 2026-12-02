@@ -200,9 +200,18 @@ instead of the LOCAL bytes:
 
 ```rust
 let result = compile_canonical(source, env, node_url, api_key)?;
-// result.bytes == NODE bytes on mismatch, LOCAL bytes on match
-// result.used_node tells you which path produced the bytes
+// result.tree    == the NODE tree on mismatch, the LOCAL tree on match
+// result.matched == Some(true) | Some(false) | None (node unreachable)
 ```
+
+Two cases are not a match:
+
+- Something answers at the node URL without returning a tree: a compile
+  error, a rejected request, or an error page from a proxy in front of the
+  node. `compile_canonical` returns `CompileError::NodeRefused` with the
+  response. A tree the reference compiler may have refused is never canonical.
+- The node cannot be reached. The LOCAL tree is returned with
+  `matched: None`, which means *unverified*, not *matched*.
 
 This means downstream callers can use this crate even for fixtures the
 compiler doesn't byte-MATCH yet — the node-fallback guarantees consensus

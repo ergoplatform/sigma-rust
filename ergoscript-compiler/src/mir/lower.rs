@@ -4,7 +4,6 @@ use ergotree_ir::mir::bin_op::BinOpKind;
 use ergotree_ir::mir::bin_op::BitOp;
 use ergotree_ir::mir::bin_op::LogicalOp;
 use ergotree_ir::mir::bin_op::RelationOp;
-use ergotree_ir::mir::bit_inversion::BitInversion;
 use ergotree_ir::mir::block::BlockValue;
 use ergotree_ir::mir::bool_to_sigma::BoolToSigmaProp;
 use ergotree_ir::mir::byte_array_to_bigint::ByteArrayToBigInt;
@@ -762,6 +761,20 @@ pub fn lower(hir_expr: hir::Expr) -> Result<Expr, MirLoweringError> {
                 return Ok(Append::new(l, r)
                     .map_err(|e| MirLoweringError::new(format!("{:?}", e), hir_expr.span))?
                     .into());
+            }
+            // `&`, `|`, `^`, `<<`, `>>`, `>>>`: only `^` on two Booleans
+            // compiles (see `hir::unsupported_bitwise_msg`). Type inference
+            // refuses most uses already; this is the check on lowered types.
+            if let Some(symbol) = hir.op.node.bitwise_symbol() {
+                let both_bool = l.tpe() == SType::SBoolean && r.tpe() == SType::SBoolean;
+                if !(both_bool && matches!(hir.op.node, BinaryOp::BitXor)) {
+                    return Err(MirLoweringError::new(
+                        hir::unsupported_bitwise_msg(symbol),
+                        hir_expr.span,
+                    ));
+                }
+                return lower_bool_xor(l, r)
+                    .map_err(|e| MirLoweringError::new(format!("{:?}", e), hir_expr.span));
             }
             // SigmaProp-level && / || → SigmaAnd / SigmaOr
             // If either side is SigmaProp, auto-promote the Bool side via BoolToSigmaProp
@@ -2757,11 +2770,12 @@ pub fn lower(hir_expr: hir::Expr) -> Result<Expr, MirLoweringError> {
                 .map_err(|e| MirLoweringError::new(format!("{:?}", e), hir_expr.span))?
                 .into());
         }
-        hir::ExprKind::BitInversion(inner) => {
-            let mir_inner = lower(*inner.clone())?;
-            return Ok(BitInversion::try_build(mir_inner)
-                .map_err(|e| MirLoweringError::new(format!("{:?}", e), hir_expr.span))?
-                .into());
+        // `~x`: refused, see `hir::unsupported_bitwise_msg`.
+        hir::ExprKind::BitInversion(_) => {
+            return Err(MirLoweringError::new(
+                hir::unsupported_bitwise_msg("~"),
+                hir_expr.span,
+            ));
         }
         hir::ExprKind::If(if_expr) => {
             let condition = lower(*if_expr.condition.clone())?;
@@ -3928,6 +3942,81 @@ fn propagate_inner(expr: Expr, type_map: &mut HashMap<ValId, SType>) -> Expr {
         }
         // Leaf nodes: Const, GlobalVars, Context, GetVar, etc.
         other => other,
+    }
+}
+
+/// `l ^ r` on two Booleans, with the rewrites the reference applies, in its
+/// order (`rewriteBoolConsts` in sigmastate's LogicalOps.scala):
+/// `x ^ x` → false, `!x ^ x` → true, `true ^ x` → `!x`, `false ^ x` → `x`,
+/// then the same with a constant or a negation on the right. The `!x` is
+/// simplified as the reference does (`rewriteUnOp` in DefRewriting.scala).
+///
+/// Not covered: a negation bound to a `val` that is used more than once
+/// (`val n = !a; (a ^ n) && n`). The reference sees through the val and
+/// folds the `^`; here it stays a BinXor.
+fn lower_bool_xor(l: Expr, r: Expr) -> Result<Expr, ergotree_ir::mir::expr::InvalidArgumentError> {
+    fn is_not_of(e: &Expr, of: &Expr) -> bool {
+        matches!(e, Expr::LogicalNot(n) if *n.expr.input == *of)
+    }
+    fn not(e: Expr) -> Result<Expr, ergotree_ir::mir::expr::InvalidArgumentError> {
+        if let Some(b) = bool_const(&e) {
+            return Ok(Constant::from(!b).into());
+        }
+        Ok(match e {
+            // !(!x) → x
+            Expr::LogicalNot(n) => *n.expr.input,
+            // !(x < y) → x >= y, and so on for the other three orderings
+            Expr::BinOp(b) => {
+                let flipped = match b.expr.kind {
+                    BinOpKind::Relation(RelationOp::Lt) => Some(RelationOp::Ge),
+                    BinOpKind::Relation(RelationOp::Le) => Some(RelationOp::Gt),
+                    BinOpKind::Relation(RelationOp::Gt) => Some(RelationOp::Le),
+                    BinOpKind::Relation(RelationOp::Ge) => Some(RelationOp::Lt),
+                    _ => None,
+                };
+                match flipped {
+                    Some(op) => BinOp {
+                        kind: op.into(),
+                        left: b.expr.left,
+                        right: b.expr.right,
+                    }
+                    .into(),
+                    None => LogicalNot::try_build(Expr::BinOp(b))?.into(),
+                }
+            }
+            other => LogicalNot::try_build(other)?.into(),
+        })
+    }
+    if l == r {
+        return Ok(Constant::from(false).into());
+    }
+    if is_not_of(&l, &r) {
+        return Ok(Constant::from(true).into());
+    }
+    if let Some(b) = bool_const(&l) {
+        return if b { not(r) } else { Ok(r) };
+    }
+    if let Some(b) = bool_const(&r) {
+        return if b { not(l) } else { Ok(l) };
+    }
+    if is_not_of(&r, &l) {
+        return Ok(Constant::from(true).into());
+    }
+    Ok(BinOp {
+        kind: LogicalOp::Xor.into(),
+        left: l.into(),
+        right: r.into(),
+    }
+    .into())
+}
+
+fn bool_const(e: &Expr) -> Option<bool> {
+    match e {
+        Expr::Const(c) => match c.v {
+            ergotree_ir::mir::constant::Literal::Boolean(b) => Some(b),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

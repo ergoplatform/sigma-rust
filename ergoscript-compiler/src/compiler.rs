@@ -35,6 +35,11 @@ pub enum CompileError {
     TypeCheckError(TypeCheckError),
     /// ErgoTree error
     ErgoTreeError(ErgoTreeError),
+    /// Whatever answered at the node URL given to [`compile_canonical`] did
+    /// not return a tree: the node refused the source or rejected the request,
+    /// or something in front of it (a proxy) answered instead. Holds the response.
+    #[from(ignore)]
+    NodeRefused(String),
 }
 
 impl CompileError {
@@ -50,6 +55,9 @@ impl CompileError {
             CompileError::MirLoweringError(e) => e.pretty_desc(source),
             CompileError::TypeCheckError(e) => e.pretty_desc(),
             CompileError::ErgoTreeError(e) => format!("{:?}", e),
+            CompileError::NodeRefused(response) => {
+                format!("the node did not return a tree: {}", response)
+            }
         }
     }
 }
@@ -167,13 +175,28 @@ fn count_hir_int_lit(expr: &hir::Expr, target: i32) -> usize {
 
 /// Compiles given source code to [`ErgoTree`], or returns an error
 pub fn compile(source: &str, env: ScriptEnv) -> Result<ErgoTree, CompileError> {
+    use ergotree_ir::serialization::SigmaSerializable;
+
     let expr = compile_expr(source, env)?;
     match expr.clone().try_into() {
         Ok(tree) => Ok(tree),
-        Err(_) => {
+        Err(segregation_err) => {
             // Constant segregation roundtrip failed (ValDef scoping issue in CSE).
             // Fall back to non-segregated ErgoTree.
-            Ok(ErgoTree::new(ErgoTreeHeader::v0(false), &expr)?)
+            let tree = ErgoTree::new(ErgoTreeHeader::v0(false), &expr)?;
+            // Nothing has checked this tree yet. Return it only if its bytes
+            // read back; otherwise report why the first attempt failed (for
+            // example a v6 method, which a v0 tree cannot carry).
+            let reads_back = tree
+                .sigma_serialize_bytes()
+                .ok()
+                .and_then(|bytes| ErgoTree::sigma_parse_bytes(&bytes).ok())
+                .is_some_and(|parsed| parsed.proposition().is_ok());
+            if reads_back {
+                Ok(tree)
+            } else {
+                Err(CompileError::ErgoTreeError(segregation_err))
+            }
         }
     }
 }
@@ -193,7 +216,11 @@ pub struct CanonicalCompileResult {
 /// compiled through the Scala compiler via the node's REST API. If the bytes differ,
 /// the node's bytes are used (they are the canonical reference for P2S addresses).
 ///
-/// If the node is unreachable or returns an error, falls back to local compilation.
+/// If the node is unreachable, falls back to local compilation (`matched: None`).
+/// If anything answers at `node_url` without returning a tree (the node refused
+/// the source or rejected the request, or a proxy returned an error page),
+/// returns [`CompileError::NodeRefused`]: a tree the reference compiler may
+/// have refused must not be handed out as canonical.
 ///
 /// # Arguments
 /// * `source` - ErgoScript source code (without outer braces)
@@ -215,7 +242,7 @@ pub fn compile_canonical(
         .map_err(|e| CompileError::ErgoTreeError(ErgoTreeError::RootSerializationError(e)))?;
 
     // Step 2: Try the node
-    let node_result = compile_via_node(source, node_url, api_key);
+    let node_result = compile_via_node_checked(source, node_url, api_key);
 
     match node_result {
         Ok(node_bytes) => {
@@ -235,19 +262,41 @@ pub fn compile_canonical(
                 })
             }
         }
-        Err(_) => {
+        Err(NodeError::Unreachable(_)) => {
             // Node unreachable — use local bytes
             Ok(CanonicalCompileResult {
                 tree: local_tree,
                 matched: None,
             })
         }
+        Err(NodeError::Refused(response)) => Err(CompileError::NodeRefused(response)),
     }
+}
+
+/// Why the node gave no tree.
+#[derive(Debug, PartialEq, Eq)]
+enum NodeError {
+    /// curl could not be run, or could not reach the node
+    Unreachable(String),
+    /// The node answered, but not with a tree
+    Refused(String),
 }
 
 /// Compile source code via the Ergo node's REST API using curl.
 /// Returns the ErgoTree bytes or an error string.
 pub fn compile_via_node(source: &str, node_url: &str, api_key: &str) -> Result<Vec<u8>, String> {
+    compile_via_node_checked(source, node_url, api_key).map_err(|e| match e {
+        NodeError::Unreachable(msg) | NodeError::Refused(msg) => msg,
+    })
+}
+
+/// [`compile_via_node`], telling an unreachable node from one that answered
+/// without a tree.
+fn compile_via_node_checked(
+    source: &str,
+    node_url: &str,
+    api_key: &str,
+) -> Result<Vec<u8>, NodeError> {
     use std::process::Command;
 
     // Wrap source in braces if not already wrapped
@@ -282,18 +331,24 @@ pub fn compile_via_node(source: &str, node_url: &str, api_key: &str) -> Result<V
             "10",
         ])
         .output()
-        .map_err(|e| format!("curl not found or failed to execute: {}", e))?;
+        .map_err(|e| {
+            NodeError::Unreachable(format!("curl not found or failed to execute: {}", e))
+        })?;
 
     if !output.status.success() {
-        return Err(format!(
+        return Err(NodeError::Unreachable(format!(
             "p2sAddress curl failed: {}",
             String::from_utf8_lossy(&output.stderr)
-        ));
+        )));
     }
 
     let resp_text = String::from_utf8_lossy(&output.stdout).to_string();
-    let address = extract_json_string(&resp_text, "address")
-        .ok_or_else(|| format!("p2sAddress response missing 'address': {}", resp_text))?;
+    let address = extract_json_string(&resp_text, "address").ok_or_else(|| {
+        NodeError::Refused(format!(
+            "p2sAddress response missing 'address': {}",
+            resp_text
+        ))
+    })?;
 
     // Step 2: GET /script/addressToTree/{address} to get the hex tree
     let tree_url = format!("{}/script/addressToTree/{}", node_url, address);
@@ -309,21 +364,25 @@ pub fn compile_via_node(source: &str, node_url: &str, api_key: &str) -> Result<V
             "10",
         ])
         .output()
-        .map_err(|e| format!("curl failed: {}", e))?;
+        .map_err(|e| NodeError::Unreachable(format!("curl failed: {}", e)))?;
 
     if !output.status.success() {
-        return Err(format!(
+        return Err(NodeError::Unreachable(format!(
             "addressToTree curl failed: {}",
             String::from_utf8_lossy(&output.stderr)
-        ));
+        )));
     }
 
     let resp_text = String::from_utf8_lossy(&output.stdout).to_string();
-    let hex = extract_json_string(&resp_text, "tree")
-        .ok_or_else(|| format!("addressToTree response missing 'tree': {}", resp_text))?;
+    let hex = extract_json_string(&resp_text, "tree").ok_or_else(|| {
+        NodeError::Refused(format!(
+            "addressToTree response missing 'tree': {}",
+            resp_text
+        ))
+    })?;
 
     // Decode hex to bytes
-    hex_to_bytes(&hex).map_err(|e| format!("hex decode failed: {}", e))
+    hex_to_bytes(&hex).map_err(|e| NodeError::Refused(format!("hex decode failed: {}", e)))
 }
 
 /// Escape a string for JSON (simple implementation avoiding serde dependency)
@@ -383,6 +442,95 @@ pub(crate) fn compile_hir(source: &str) -> Result<hir::Expr, CompileError> {
     let root = ast::Root::cast(syntax).unwrap();
     let hir = hir::lower(root)?;
     Ok(hir)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod node_fallback_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    const SOURCE: &str = "{ sigmaProp(HEIGHT > 0) }";
+
+    fn curl_available() -> bool {
+        std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// Answers one HTTP request with `status` and `body`; returns the base URL.
+    fn serve_once(status: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // Read the whole request (headers + Content-Length bytes) first,
+            // so the reply is not lost to a reset.
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let text = String::from_utf8_lossy(&req).to_ascii_lowercase();
+                if let Some(head_end) = text.find("\r\n\r\n") {
+                    let body_len = text[..head_end]
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if req.len() >= head_end + 4 + body_len {
+                        break;
+                    }
+                }
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status,
+                body.len(),
+                body
+            );
+        });
+        url
+    }
+
+    /// A node that answers with a compile error is not "unreachable".
+    #[test]
+    fn node_refusal_is_an_error() {
+        if !curl_available() {
+            return;
+        }
+        let url = serve_once(
+            "400 Bad Request",
+            r#"{"error":400,"reason":"bad.request","detail":"Don't know how to buildNode(...)"}"#,
+        );
+        match compile_canonical(SOURCE, ScriptEnv::new(), &url, "") {
+            Err(CompileError::NodeRefused(response)) => {
+                assert!(response.contains("bad.request"), "{}", response)
+            }
+            other => panic!("expected NodeRefused, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn unreachable_node_falls_back_to_the_local_tree() {
+        if !curl_available() {
+            return;
+        }
+        // A port nothing listens on: bind, note the address, drop the listener.
+        let url = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let result = compile_canonical(SOURCE, ScriptEnv::new(), &url, "").unwrap();
+        assert_eq!(result.matched, None);
+        assert_eq!(result.tree, compile(SOURCE, ScriptEnv::new()).unwrap());
+    }
 }
 
 #[cfg(test)]

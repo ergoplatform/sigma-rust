@@ -44,6 +44,24 @@ fn assign_type_with_scope(
         ExprKind::Binary(Binary { op, lhs, rhs }) => {
             let l = assign_type_with_scope(*lhs.clone(), val_types)?;
             let r = assign_type_with_scope(*rhs.clone(), val_types)?;
+            // Bitwise operators are refused here, before the optimizer can drop
+            // an unused `val` that holds one (the reference refuses those too).
+            // `^` passes when it is, or may still turn out to be, Boolean
+            // (no type yet, or the `SAny` the binder gives an untyped val);
+            // lowering makes the final check on the lowered types.
+            if let Some(symbol) = op.node.bitwise_symbol() {
+                let not_bool = |e: &Expr| {
+                    e.tpe
+                        .as_ref()
+                        .is_some_and(|t| *t != SType::SBoolean && *t != SType::SAny)
+                };
+                if !matches!(op.node, hir::BinaryOp::BitXor) || not_bool(&l) || not_bool(&r) {
+                    return Err(TypeInferenceError::new(
+                        hir::unsupported_bitwise_msg(symbol),
+                        expr.span,
+                    ));
+                }
+            }
             let tpe = match op.node {
                 hir::BinaryOp::Plus
                 | hir::BinaryOp::Minus
@@ -631,15 +649,11 @@ fn assign_type_with_scope(
                 tpe: Some(SType::SBoolean),
             })
         }
-        ExprKind::BitInversion(inner) => {
-            let typed = assign_type_with_scope(*inner.clone(), val_types)?;
-            let tpe = typed.tpe.clone();
-            Ok(Expr {
-                kind: ExprKind::BitInversion(Box::new(typed)),
-                span: expr.span,
-                tpe,
-            })
-        }
+        // `~x`: refused, see `hir::unsupported_bitwise_msg`.
+        ExprKind::BitInversion(_) => Err(TypeInferenceError::new(
+            hir::unsupported_bitwise_msg("~"),
+            expr.span,
+        )),
         // Leaf nodes — pass through
         ExprKind::Ident(_) | ExprKind::GlobalVars(_) | ExprKind::Literal(_) => Ok(expr),
     }
