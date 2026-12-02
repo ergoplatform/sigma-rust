@@ -96,6 +96,10 @@ pub enum SigmaParsingError {
     /// ValDef type for a given index not found in ValDefTypeStore store
     #[error("ValDef type for an index {0:?} not found in ValDefTypeStore store")]
     ValDefIdNotFound(ValId),
+    /// A value sigmastate reads with `getUIntExact` that does not fit an `Int` (an
+    /// `ArithmeticException`)
+    #[error("{0} {1} exceeds Int.MaxValue (getUIntExact)")]
+    ExceedsIntMax(&'static str, u32),
     /// Invalid argument on node creation
     #[error("Invalid argument: {0:?}")]
     InvalidArgument(#[from] InvalidArgumentError),
@@ -186,7 +190,8 @@ impl SigmaParsingError {
     /// which is excluded so it still degrades. Soft-forkable type/opcode/method
     /// errors live in other variants and keep degrading (not listed here).
     /// Nesting deeper than `MaxTreeDepth` escapes too: the JVM's
-    /// `DeserializeCallDepthExceeded` is a `SerializerException`.
+    /// `DeserializeCallDepthExceeded` is a `SerializerException`. So does a value read with
+    /// `getUIntExact` above `Int.MaxValue` (an `ArithmeticException`).
     pub fn escapes_sized_tree_degrade(&self) -> bool {
         if self.is_position_limit_exceeded() {
             return false;
@@ -198,6 +203,7 @@ impl SigmaParsingError {
                 | SigmaParsingError::Io(_)
                 | SigmaParsingError::VlqEncode(_)
                 | SigmaParsingError::DeserializeCallDepthExceeded(_)
+                | SigmaParsingError::ExceedsIntMax(_, _)
         )
     }
 }

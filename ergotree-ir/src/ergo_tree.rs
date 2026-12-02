@@ -1676,3 +1676,28 @@ mod root_type_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod exceeds_int_max_tests {
+    //! sigmastate reads a `ValDef`'s id with `getUIntExact` (v6.0.6 `ValDefSerializer.scala:31`),
+    //! whose `toIntExact` throws an `ArithmeticException` above `Int.MaxValue`. That is no
+    //! `ValidationException`, so a size-flagged tree holding such a `ValDef` rejects instead of
+    //! degrading (SANTA `tree_degrade_gate` #7, #8).
+    use super::*;
+
+    #[test]
+    fn a_val_def_id_above_int_max_rejects_a_sized_tree() {
+        // `{ val v = 1; v }` in a size-flagged v0 tree, with the id 2^31, then its twin 2^31 - 1
+        let reject = base16::decode("0810d801d6808080800808d3728080808008").unwrap();
+        assert_eq!(
+            ErgoTree::sigma_parse_bytes(&reject),
+            Err(SigmaParsingError::ExceedsIntMax("ValDef id", 1 << 31))
+        );
+        let accept = base16::decode("0810d801d6ffffffff0708d372ffffffff07").unwrap();
+        assert!(matches!(
+            ErgoTree::sigma_parse_bytes(&accept).unwrap(),
+            ErgoTree::Parsed(_)
+        ));
+    }
+}
