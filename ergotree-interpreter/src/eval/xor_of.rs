@@ -27,8 +27,14 @@ impl Evaluable for XorOf {
             let mut has_true = false;
             let mut has_false = false;
             for b in input_v_bools {
-                if b { has_true = true; } else { has_false = true; }
-                if has_true && has_false { break; }
+                if b {
+                    has_true = true;
+                } else {
+                    has_false = true;
+                }
+                if has_true && has_false {
+                    break;
+                }
             }
             return Ok((has_true && has_false).into());
         }
