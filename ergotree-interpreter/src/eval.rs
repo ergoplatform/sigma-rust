@@ -479,6 +479,46 @@ pub mod test_util {
     ) -> Result<T, EvalError> {
         TEST_CTX.with(|ctx| try_eval_out(expr, ctx))
     }
+
+    /// The value of an expression's bytes, parsed at the given tree version and evaluated at the
+    /// given activated version (the block version is one more)
+    #[cfg(test)]
+    pub(crate) fn eval_body_at(
+        body_hex: &str,
+        version: ergotree_ir::ergo_tree::ErgoTreeVersion,
+        activated: u8,
+    ) -> Result<Value<'static>, EvalError> {
+        let bytes = base16::decode(body_hex.as_bytes()).unwrap();
+        let expr = from_bytes(&bytes)
+            .with_tree_version(version, Expr::sigma_parse)
+            .unwrap();
+        let mut ctx = force_any_val::<Context>();
+        ctx.pre_header.version = activated + 1;
+        ctx.tree_version.set(version);
+        let mut env = Env::empty();
+        expr.eval(&mut env, &ctx).map(|v| v.to_static())
+    }
+
+    /// the error under the span wrapper each eval node adds
+    #[cfg(test)]
+    pub(crate) fn innermost(e: &EvalError) -> &EvalError {
+        match e {
+            EvalError::Spanned(s) => innermost(&s.error),
+            e => e,
+        }
+    }
+
+    /// A value as the table tests of the activation gates name it: a boolean, an `Int`, a
+    /// collection of bytes as hex, `<sigmaprop>` for any sigma proposition
+    #[cfg(test)]
+    pub(crate) fn shown(v: &Value<'_>) -> alloc::string::String {
+        match v {
+            Value::Boolean(b) => alloc::format!("{b}"),
+            Value::Int(n) => alloc::format!("{n}"),
+            Value::SigmaProp(_) => "<sigmaprop>".into(),
+            other => alloc::format!("{other:?}"),
+        }
+    }
 }
 
 #[cfg(test)]
