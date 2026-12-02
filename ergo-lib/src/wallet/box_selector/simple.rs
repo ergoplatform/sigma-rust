@@ -448,6 +448,47 @@ mod tests {
             &[],
         )
         .is_err());
+        // Change-sum u64 wrap-collision case: [i64::MAX, i64::MAX, 100_000_000] wraps mod 2^64 to
+        // 99_999_998, which + SAFE_USER_MIN (1_000_000) == input 100_999_998 on unchecked release builds.
+        assert!(check_input_preservation(
+            &[ErgoBoxAssetsData {
+                value: BoxValue::try_from(100_999_998u64).unwrap(),
+                tokens: None,
+            }],
+            &[
+                ErgoBoxAssetsData {
+                    value: max_val,
+                    tokens: None,
+                },
+                ErgoBoxAssetsData {
+                    value: max_val,
+                    tokens: None,
+                },
+                ErgoBoxAssetsData {
+                    value: extra,
+                    tokens: None,
+                },
+            ],
+            BoxValue::SAFE_USER_MIN,
+            &[],
+        )
+        .is_err());
+        // Change + target u64 wrap-collision case: target u64::MAX (via FromStr) + change 1_000_001
+        // wraps mod 2^64 to 1_000_000 == input on unchecked release builds.
+        let overflow_target: BoxValue = u64::MAX.to_string().parse().unwrap();
+        assert!(check_input_preservation(
+            &[ErgoBoxAssetsData {
+                value: BoxValue::try_from(1_000_000u64).unwrap(),
+                tokens: None,
+            }],
+            &[ErgoBoxAssetsData {
+                value: BoxValue::try_from(1_000_001u64).unwrap(),
+                tokens: None,
+            }],
+            overflow_target,
+            &[],
+        )
+        .is_err());
     }
 
     proptest! {
