@@ -1,6 +1,7 @@
 use core::fmt::Formatter;
 use core::hash::Hash;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec;
@@ -11,6 +12,7 @@ use crate::serialization::sigma_byte_reader::SigmaByteRead;
 use crate::serialization::sigma_byte_writer::SigmaByteWrite;
 use crate::serialization::SigmaParsingError;
 use crate::serialization::SigmaSerializable;
+use crate::serialization::SigmaSerializationError;
 use crate::serialization::SigmaSerializeResult;
 
 /// Type variable for generic signatures
@@ -27,14 +29,16 @@ impl core::fmt::Debug for STypeVar {
 }
 
 impl STypeVar {
-    /// Creates a type variable from a UTF8 text string (name length is a `u8`, so 0..=255 bytes)
+    /// Creates a type variable from a UTF8 text string. A name of any length is taken, as
+    /// sigmastate's `STypeVar(name)` takes it; one longer than 255 bytes cannot be written
     pub fn new_from_str(name: &'static str) -> Result<Self, InvalidArgumentError> {
         Ok(Self {
             name_bytes: name.to_string().into_bytes(),
         })
     }
 
-    /// Creates a type variable from bytes of a UTF8 text string (name length 0..=255).
+    /// Creates a type variable from bytes of a UTF8 text string. A name of any length is
+    /// taken; one whose text is longer than 255 bytes cannot be written.
     ///
     /// Mirrors the JVM `TypeSerializer` (`new String(bytes, UTF_8)`): a non-UTF8 name is
     /// lossily decoded -- malformed bytes become U+FFFD, matching the JVM's substitution
@@ -122,7 +126,15 @@ fn jvm_lossy_utf8(bytes: &[u8]) -> Vec<u8> {
 
 impl SigmaSerializable for STypeVar {
     fn sigma_serialize<W: SigmaByteWrite>(&self, w: &mut W) -> SigmaSerializeResult {
-        w.put_u8(self.name_bytes.len() as u8)?;
+        // sigmastate writes the length with `putUByte`, which refuses one above 255 (v6.0.6
+        // `TypeSerializer.scala:122-126`)
+        let len = u8::try_from(self.name_bytes.len()).map_err(|_| {
+            SigmaSerializationError::NotSupported(format!(
+                "a type variable name of {} bytes is out of unsigned byte range",
+                self.name_bytes.len()
+            ))
+        })?;
+        w.put_u8(len)?;
         w.write_all(self.name_bytes.as_slice())?;
         Ok(())
     }
@@ -130,7 +142,7 @@ impl SigmaSerializable for STypeVar {
     fn sigma_parse<R: SigmaByteRead>(r: &mut R) -> Result<Self, SigmaParsingError> {
         let name_len = r.get_u8()?;
         let mut bytes = vec![0; name_len as usize];
-        r.read_exact(&mut bytes)?;
+        r.get_bytes_into(&mut bytes)?;
         Ok(STypeVar::new_from_bytes(bytes)?)
     }
 }
@@ -206,5 +218,41 @@ mod tests {
             tv.sigma_serialize_bytes().unwrap(),
             vec![0x03, 0xe2, 0x82, 0xac]
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod name_length_tests {
+    //! sigmastate writes a name as `putUByte(bytes.length)` and its bytes, and `putUByte` throws
+    //! `N is out of unsigned byte range` above 255 (v6.0.6 `TypeSerializer.scala:122-126`)
+    use super::*;
+
+    fn refused(res: &Result<Vec<u8>, SigmaSerializationError>) -> bool {
+        matches!(res, Err(SigmaSerializationError::NotSupported(_)))
+    }
+
+    #[test]
+    fn a_name_of_255_bytes_is_written() {
+        let tv = STypeVar::new_from_bytes(vec![b'a'; 255]).unwrap();
+        let bytes = tv.sigma_serialize_bytes().unwrap();
+        assert_eq!(bytes[0], 255);
+        assert_eq!(&bytes[1..], &[b'a'; 255][..]);
+    }
+
+    #[test]
+    fn a_constructor_takes_a_name_its_writer_refuses() {
+        for len in [256, 300] {
+            let tv = STypeVar::new_from_bytes(vec![b'a'; len]).unwrap();
+            assert_eq!(tv.as_string().len(), len);
+            assert!(refused(&tv.sigma_serialize_bytes()), "{len}");
+        }
+        // `new_from_str` takes a `&'static str`
+        let long: &'static str = alloc::boxed::Box::leak("a".repeat(256).into_boxed_str());
+        assert!(refused(
+            &STypeVar::new_from_str(long)
+                .unwrap()
+                .sigma_serialize_bytes()
+        ));
     }
 }
