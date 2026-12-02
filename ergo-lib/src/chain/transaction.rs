@@ -686,3 +686,74 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod type_variable_name_id_tests {
+    //! A transaction's id is the hash of the bytes it is written with, and sigmastate writes a
+    //! type variable's name as the TEXT it decoded (`new String(bytes, UTF_8)`), so malformed
+    //! name bytes are written as that text's own bytes, in the id too.
+    use super::*;
+    use ergotree_ir::serialization::sigma_byte_reader::from_bytes;
+
+    /// One input with the given extension, no data inputs, one output of the given tree
+    fn tx_bytes(extension: &[u8], tree: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![1];
+        bytes.extend(
+            base16::decode("a05d90c50251aea28100ccaa1da38004fb5a04154bfa300a600f3c10d130816a")
+                .unwrap(),
+        );
+        bytes.push(0); // proof
+        bytes.extend_from_slice(extension);
+        bytes.extend_from_slice(&[0, 0, 1]); // data inputs, token ids, outputs
+        bytes.extend(base16::decode("8094ebdc03").unwrap());
+        bytes.extend_from_slice(tree);
+        bytes.extend_from_slice(&[1, 0, 0]); // creation height, tokens, registers
+        bytes
+    }
+
+    fn parse_at(tx: &[u8], version: ErgoTreeVersion) -> Result<Transaction, SigmaParsingError> {
+        let mut r = from_bytes(tx);
+        r.with_tree_version(version, Transaction::sigma_parse)
+    }
+
+    /// Each transaction has its twin's bytes to sign, its twin's id (the JVM's, as given) and
+    /// its twin's output, at tree versions 0 and 3
+    fn assert_written_as_twins(rows: &[(Vec<u8>, Vec<u8>, &str)]) {
+        for version in [ErgoTreeVersion::V0, ErgoTreeVersion::V3] {
+            for (malformed, twin, id) in rows {
+                let read = parse_at(malformed, version).unwrap();
+                let read_twin = parse_at(twin, version).unwrap();
+                assert_eq!(&read.bytes_to_sign().unwrap(), twin, "{id}");
+                assert_eq!(read.id(), TxId(blake2b256_hash(twin)), "{id}");
+                assert_eq!(base16::encode_lower(read.id().as_ref()), *id);
+                assert_eq!(read_twin.id(), read.id(), "{id}");
+                assert_eq!(
+                    read.outputs.first().box_id(),
+                    read_twin.outputs.first().box_id(),
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_type_variable_name_is_written_as_the_jvm_writes_it() {
+        // sigma-state 6.0.7: an overlong name, `E0 80 80`, is three U+FFFD on the JVM
+        let hex = |s: &str| base16::decode(s.as_bytes()).unwrap();
+        assert_written_as_twins(&[
+            // in an output's tree, `sigmaProp(Coll[T]().size == 0)`
+            (
+                tx_bytes(&[0], &hex("00d193b183006703e080800400")),
+                tx_bytes(&[0], &hex("00d193b183006709efbfbdefbfbdefbfbd0400")),
+                "aa0ab95837b4c976dccd3fe5686fd5c7eb3e3829be08b7c4096157d660a72b65",
+            ),
+            // the same tree with its size
+            (
+                tx_bytes(&[0], &hex("080cd193b183006703e080800400")),
+                tx_bytes(&[0], &hex("0812d193b183006709efbfbdefbfbdefbfbd0400")),
+                "a03835575e1b248c623bb2fd2a6e151feb3f3bdb16d7e22244d05951bd6811cb",
+            ),
+        ]);
+    }
+}
