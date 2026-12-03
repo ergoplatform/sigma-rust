@@ -688,11 +688,11 @@ mod tests {
 
     #[test]
     fn deserialization_non_parseable_tree_v0() {
-        // constants length is set, invalid constant
+        // constants length is set, soft-forkable unknown constant type code (10)
         let bytes = [
             ErgoTreeHeader::v0(true).serialized(),
-            1, // constants quantity
-            0, // invalid constant type
+            1,  // constants quantity
+            10, // unknown primitive type code (soft-forkable)
             99,
             99,
         ];
@@ -700,7 +700,7 @@ mod tests {
         assert_eq!(
             ErgoTree::sigma_parse(&mut r),
             Err(SigmaParsingError::SoftForkError(
-                SoftForkError::InvalidPrimitiveType(0)
+                SoftForkError::InvalidTypeCode(10)
             ))
         );
         let tree = ErgoTree::sigma_parse_bytes(&bytes).unwrap();
@@ -718,12 +718,12 @@ mod tests {
 
     #[test]
     fn deserialization_non_parseable_tree_v1() {
-        // v1(size is set), constants length is set, invalid constant
+        // v1(size is set), constants length is set, soft-forkable unknown constant type code (10)
         let bytes = [
             ErgoTreeHeader::v1(true).serialized(),
-            4, // tree size
-            1, // constants quantity
-            0, // invalid constant type
+            4,  // tree size
+            1,  // constants quantity
+            10, // unknown primitive type code (soft-forkable)
             99,
             99,
         ];
@@ -742,15 +742,15 @@ mod tests {
 
     #[test]
     fn deserialization_non_parseable_root_v0() {
-        // no constant segregation, Expr is invalid
-        let bytes = [ErgoTreeHeader::v0(false).serialized(), 0, 1];
+        // no constant segregation, Expr has soft-forkable unknown opcode (0xfd)
+        let bytes = [ErgoTreeHeader::v0(false).serialized(), 0xfd, 1];
         let mut r = SigmaByteReader::new(Cursor::new(&bytes[..]), ConstantStore::empty());
-        assert_eq!(
+        assert!(matches!(
             ErgoTree::sigma_parse(&mut r),
             Err(SigmaParsingError::SoftForkError(
-                SoftForkError::InvalidPrimitiveType(0)
+                SoftForkError::InvalidOpCode(_)
             ))
-        );
+        ));
         let tree = ErgoTree::sigma_parse_bytes(&bytes).unwrap();
         assert!(tree.parsed_tree().is_err(), "parsing root should fail");
         assert_eq!(
@@ -788,11 +788,11 @@ mod tests {
 
     #[test]
     fn deserialization_non_parseable_root_v1() {
-        // no constant segregation, Expr is invalid
+        // no constant segregation, Expr has soft-forkable unknown opcode (0xfd)
         let bytes = [
             ErgoTreeHeader::v1(false).serialized(),
             2, // tree size
-            0,
+            0xfd,
             1,
         ];
         let tree = ErgoTree::sigma_parse_bytes(&bytes).unwrap();

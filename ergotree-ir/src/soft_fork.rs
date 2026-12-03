@@ -25,9 +25,6 @@ pub enum SoftForkError {
     /// ErgoTree root error. ErgoTree root type should be SigmaProp
     #[error("Expected ErgoTree root type to be SigmaProp")]
     InvalidRootType,
-    /// Deserialized Script has invalid type
-    #[error("Deserialized script is of invalid type")]
-    DeserializedScriptError,
     /// OpCode doesn't exist or can't be parsed
     #[error("Invalid opcode")]
     InvalidOpCode(String),

@@ -26,9 +26,7 @@ use core::convert::TryFrom;
 use core::convert::TryInto;
 use ergotree_ir::chain::context::Context;
 use ergotree_ir::ergo_tree::ErgoTree;
-use ergotree_ir::ergo_tree::ErgoTreeHeader;
 use ergotree_ir::ergo_tree::ErgoTreeVersion;
-use ergotree_ir::soft_fork::IsSoftForkable;
 
 use ergotree_ir::sigma_protocol::sigma_boolean::SigmaBoolean;
 
@@ -119,19 +117,13 @@ pub(crate) fn check_soft_fork_condition(
     tree: &ErgoTree,
     ctx: &Context<'_>,
 ) -> Result<bool, EvalError> {
-    let tree_version = match tree.header() {
-        Ok(header) => header.version(),
-        Err(error) if error.is_soft_fork() => match tree {
-            ErgoTree::Unparsed { tree_bytes, .. } => tree_bytes
-                .first()
-                .and_then(|&b| ErgoTreeHeader::new(b).ok())
-                .filter(|h| h.has_size())
-                .map(|h| h.version())
-                .unwrap_or(ErgoTreeVersion::V0),
-            ErgoTree::Parsed(_) => ErgoTreeVersion::V0,
-        },
-        Err(_) => ErgoTreeVersion::V0,
-    };
+    // Mirrors `ErgoTreeSerializer.deserializeErgoTree`: an `UnparsedErgoTree` is constructed
+    // with `ErgoTree.DefaultHeader` (version 0), so only parsed trees with
+    // `version > MAX_SCRIPT_VERSION` trigger version-based soft-fork acceptance.
+    let tree_version = tree
+        .header()
+        .map(|h| h.version())
+        .unwrap_or(ErgoTreeVersion::V0);
     if ctx.activated_script_version() > ErgoTreeVersion::MAX_SCRIPT_VERSION {
         if tree_version > ErgoTreeVersion::MAX_SCRIPT_VERSION {
             return Ok(true);

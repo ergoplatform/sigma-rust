@@ -78,7 +78,7 @@ impl TypeCode {
     const TUPLE_PAIR_SYMMETRIC_TYPE_CONSTR_ID: u8 = 7;
 
     /// Parse type code from byte
-    fn parse(b: u8) -> Result<Self, SoftForkError> {
+    pub(crate) fn parse(b: u8) -> Result<Self, SoftForkError> {
         match FromPrimitive::from_u8(b) {
             Some(t) => Ok(t),
             None => Err(SoftForkError::InvalidTypeCode(b)),
@@ -192,7 +192,12 @@ impl SType {
                     if let Some(embeddable) = embeddable {
                         embeddable.get_embeddable_type(r.tree_version())?
                     } else {
-                        return Err(SoftForkError::InvalidPrimitiveType(c).into());
+                        // Matches sigmastate `TypeSerializer.deserialize`: type prefix `0`
+                        // throws `InvalidTypePrefix` (`SerializerException`), never a
+                        // soft-forkable `ValidationException`.
+                        return Err(SigmaParsingError::Misc(format!(
+                            "Cannot deserialize type with prefix {c}"
+                        )));
                     }
                 }
                 Some(TypeCode::COLL) => SColl(stype()?.into()),
@@ -558,6 +563,17 @@ mod tests {
         assert!(
             sigma_serialize_roundtrip_versioned(&SType::SFunc(sfunc), ErgoTreeVersion::V3).is_err()
         );
+    }
+
+    #[test]
+    fn type_prefix_zero_is_hard_error() {
+        use crate::ergo_tree::ErgoTree;
+        use crate::soft_fork::IsSoftForkable;
+
+        let err = SType::sigma_parse_bytes(&[0x00]).unwrap_err();
+        assert!(!err.is_soft_fork());
+        // Sized tree carrying type prefix 0x00 must reject at wire parse (not degrade to Unparsed)
+        assert!(ErgoTree::sigma_parse_bytes(&[0x08, 0x01, 0x00]).is_err());
     }
 
     proptest! {

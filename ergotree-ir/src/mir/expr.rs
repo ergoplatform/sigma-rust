@@ -445,7 +445,6 @@ impl Expr {
                         };
                         match expr {
                             Some(expr) if expr.tpe() == *tpe => (tpe, expr),
-                            // Unlike DeserializeContext, type mismatches in DeserializeRegister are not soft-forkable errors
                             Some(expr) => {
                                 return Err(SubstDeserializeError::ExprTpeError {
                                     expected: tpe.clone().into(),
@@ -459,7 +458,10 @@ impl Expr {
                     _ => unreachable!(),
                 };
                 if parsed_expr.tpe() != *tpe {
-                    return Err(SoftForkError::DeserializedScriptError.into());
+                    return Err(SubstDeserializeError::ExprTpeError {
+                        expected: tpe.clone().into(),
+                        actual: parsed_expr.tpe().into(),
+                    });
                 }
                 *expr = parsed_expr;
                 Ok(())

@@ -32,15 +32,17 @@ impl SigmaSerializable for MethodCall {
     }
 
     fn sigma_parse<R: SigmaByteRead>(r: &mut R) -> Result<Self, SigmaParsingError> {
-        let type_id = TypeCode::sigma_parse(r)?;
+        let type_id_byte = r.get_u8()?;
         let method_id = MethodId::sigma_parse(r)?;
         let obj = Expr::sigma_parse(r)?;
         let args = Vec::<Expr>::sigma_parse(r)?;
-        let arg_types = args.iter().map(|arg| arg.tpe()).collect();
-        let method = SMethod::from_ids(type_id, method_id)?.specialize_for(obj.tpe(), arg_types)?;
+        let type_id = TypeCode::parse(type_id_byte)?;
+        let method = SMethod::from_ids(type_id, method_id)?;
         if r.tree_version() < method.method_raw.min_version {
             return Err(SoftForkError::UnknownMethodId(method_id, type_id.value()).into());
         }
+        let arg_types = args.iter().map(|arg| arg.tpe()).collect();
+        let method = method.specialize_for(obj.tpe(), arg_types)?;
         let explicit_type_args = method
             .method_raw
             .explicit_type_args
@@ -100,5 +102,41 @@ mod tests {
         .unwrap()
         .into();
         roundtrip_new_feature(&mc, ErgoTreeVersion::V3);
+    }
+
+    #[test]
+    fn truncated_unknown_type_hits_eof_not_soft_fork() {
+        use crate::serialization::sigma_byte_reader;
+        use crate::serialization::{SigmaParsingError, SigmaSerializable};
+        use crate::soft_fork::IsSoftForkable;
+
+        let mut r = sigma_byte_reader::from_bytes(&[0xff]);
+        let err = MethodCall::sigma_parse(&mut r).unwrap_err();
+        assert!(matches!(err, SigmaParsingError::Io(_)));
+        assert!(!err.is_soft_fork());
+    }
+
+    #[test]
+    fn min_version_checked_before_specialize() {
+        use crate::serialization::sigma_byte_reader::{self, SigmaByteRead};
+        use crate::serialization::{SigmaParsingError, SigmaSerializable};
+        use crate::soft_fork::SoftForkError;
+
+        // Wire bytes for Global.serialize (type 106, method 3, min_version V3) with mismatched receiver (Bool true) and 0 args
+        let mut bytes = vec![
+            sglobal::SERIALIZE_METHOD.obj_type.type_code().value(),
+            sglobal::SERIALIZE_METHOD.method_id().0,
+        ];
+        bytes.extend(Expr::Const(true.into()).sigma_serialize_bytes().unwrap());
+        bytes.push(0); // 0 args
+
+        let mut r = sigma_byte_reader::from_bytes(&bytes);
+        let err = r
+            .with_tree_version(ErgoTreeVersion::V1, MethodCall::sigma_parse)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            SigmaParsingError::SoftForkError(SoftForkError::UnknownMethodId(_, _))
+        ));
     }
 }

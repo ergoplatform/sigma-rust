@@ -1280,17 +1280,37 @@ mod tests {
     use sigma_test_util::force_any_val;
 
     // Test that Prover does not attempt to generate a proof for a tree whose version is greater than the supported version
+    // or for Unparsed trees (never emits empty proofs for unknown scripts).
     #[test]
     fn test_soft_fork() {
+        use ergotree_ir::serialization::SigmaSerializable;
+
         let prover = TestProver { secrets: vec![] };
+        let v4_header =
+            ErgoTreeHeader::new(0x08 | (u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1))
+                .unwrap();
         let tree = ErgoTree::new(
-            ErgoTreeHeader::new(u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1).unwrap(),
+            v4_header,
             &Constant::from(SigmaProp::new(SigmaBoolean::TrivialProp(true))).into(),
         )
         .unwrap();
         let mut ctx = force_any_val::<Context>();
         ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2;
         assert!(prover.prove(&tree, &ctx, &[], &HintsBag::empty()).is_err());
+
+        // Prover must reject sized Unparsed trees across V0..V4 even when activated_script_version > MAX_SCRIPT_VERSION
+        for bytes in [
+            &[0x08u8, 0x01, 0xfb][..],
+            &[0x09u8, 0x01, 0xfb][..],
+            &[0x0bu8, 0x01, 0xfb][..],
+            &[0x0cu8, 0x01, 0xfb][..],
+        ] {
+            let unparsed = ErgoTree::sigma_parse_bytes(bytes).unwrap();
+            assert!(matches!(unparsed, ErgoTree::Unparsed { .. }));
+            assert!(prover
+                .prove(&unparsed, &ctx, &[], &HintsBag::empty())
+                .is_err());
+        }
     }
 
     #[test]

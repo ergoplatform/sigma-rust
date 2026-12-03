@@ -216,33 +216,46 @@ mod tests {
         }
     }
 
-    // Test that Verifier accepts an ErgoTree without evaluating it if its version is greater than what our interpreter can understand
+    // Test that Verifier accepts a parsed ErgoTree without evaluating it if its version is greater than what our interpreter can understand,
+    // and rejects Unparsed trees and unsized >V0 headers (matching sigmastate-interpreter v6.0.7 default ValidationRules).
     #[test]
     fn test_soft_fork() {
+        use crate::eval::reduce_to_crypto;
+
         let verifier = TestVerifier;
+        // Parsed V4 (sized, 0x0c) tree with `false` proposition
+        let v4_header =
+            ErgoTreeHeader::new(0x08 | (u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1))
+                .unwrap();
         let tree = ErgoTree::new(
-            ErgoTreeHeader::new(u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1).unwrap(),
+            v4_header,
             &Constant::from(SigmaProp::new(SigmaBoolean::TrivialProp(false))).into(),
         )
         .unwrap();
         let mut ctx = force_any_val::<Context>();
-        ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2;
+        ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2; // activated V4
         assert!(
             verifier
                 .verify(&tree, &ctx, ProofBytes::Empty, &[])
                 .unwrap()
                 .result,
         );
+        // Direct reduce_to_crypto on parsed V4 `false` at activated V4 evaluates to `false`
+        assert_eq!(
+            reduce_to_crypto(&tree, &ctx).unwrap().sigma_prop,
+            SigmaBoolean::TrivialProp(false)
+        );
 
-        // If the ErgoTree version is higher than the activated version, the script is rejected
-        ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1;
+        // If the ErgoTree version is higher than the activated version, both verify and reduce_to_crypto reject
+        ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1; // activated V3
         assert!(verifier
             .verify(&tree, &ctx, ProofBytes::Empty, &[])
             .is_err());
+        assert!(reduce_to_crypto(&tree, &ctx).is_err());
 
         // Even if the interpreter supports the tree version, reject if higher than activated version
         let supported_tree = ErgoTree::new(
-            ErgoTreeHeader::new(u8::from(ErgoTreeVersion::V1)).unwrap(),
+            ErgoTreeHeader::v1(false),
             &Constant::from(SigmaProp::new(SigmaBoolean::TrivialProp(true))).into(),
         )
         .unwrap();
@@ -250,27 +263,42 @@ mod tests {
         assert!(verifier
             .verify(&supported_tree, &ctx, ProofBytes::Empty, &[])
             .is_err());
+        assert!(reduce_to_crypto(&supported_tree, &ctx).is_err());
 
-        // Sized Unparsed tree with soft-forkable unknown opcode (0xfd):
-        // rejected when activated_script_version <= MAX_SCRIPT_VERSION, accepted when > MAX_SCRIPT_VERSION
-        let sized_unparsed_bytes = [ErgoTreeHeader::v1(false).serialized(), 1, 0xfd];
-        let sized_unparsed = ErgoTree::sigma_parse_bytes(&sized_unparsed_bytes).unwrap();
-        assert!(matches!(sized_unparsed, ErgoTree::Unparsed { .. }));
-        ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1;
-        assert!(verifier
-            .verify(&sized_unparsed, &ctx, ProofBytes::Empty, &[])
-            .is_err());
-        ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2;
-        assert!(
-            verifier
-                .verify(&sized_unparsed, &ctx, ProofBytes::Empty, &[])
-                .unwrap()
-                .result
-        );
+        // Sized Unparsed trees (V0..V4, including 0801fb, 0901fb, 0a01fb, 0b01fb, 0c01fb, and non-SigmaProp root 08020402):
+        // without voted validation-rule overrides, sigmastate v6.0.7 rejects all of them at every activated version (1..=4).
+        for bytes in [
+            &[0x08u8, 0x01, 0xfb][..],
+            &[0x09u8, 0x01, 0xfb][..],
+            &[0x0au8, 0x01, 0xfb][..],
+            &[0x0bu8, 0x01, 0xfb][..],
+            &[0x0cu8, 0x01, 0xfb][..],
+            &[0x08u8, 0x02, 0x04, 0x02][..],
+        ] {
+            let unparsed = ErgoTree::sigma_parse_bytes(bytes).unwrap();
+            assert!(matches!(unparsed, ErgoTree::Unparsed { .. }));
+            for pre_header_version in 2..=5u8 {
+                ctx.pre_header.version = pre_header_version;
+                assert!(verifier
+                    .verify(&unparsed, &ctx, ProofBytes::Empty, &[])
+                    .is_err());
+                assert!(reduce_to_crypto(&unparsed, &ctx).is_err());
+            }
+        }
 
-        // Unsized Unparsed tree from sigma_parse_bytes must still be rejected by Verifier
+        // Unsized V1/V3/V4 headers (rule 1012 CheckHeaderSizeBit) are rejected at parse time
+        for unsized_v_gt_0 in [
+            &[0x01u8, 0x08, 0xd2][..],
+            &[0x03u8, 0x08, 0xd2][..],
+            &[0x04u8, 0x08, 0xd2][..],
+        ] {
+            assert!(ErgoTree::sigma_parse_bytes(unsized_v_gt_0).is_err());
+        }
+
+        // Unsized V0 Unparsed tree from sigma_parse_bytes must still be rejected by Verifier
         let unsized_unparsed = ErgoTree::sigma_parse_bytes(&[0x00, 0xfd]).unwrap();
         assert!(matches!(unsized_unparsed, ErgoTree::Unparsed { .. }));
+        ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2;
         assert!(verifier
             .verify(&unsized_unparsed, &ctx, ProofBytes::Empty, &[])
             .is_err());

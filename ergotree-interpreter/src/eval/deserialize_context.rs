@@ -49,7 +49,8 @@ mod tests {
                 .cloned()
                 .collect(),
         };
-        let ctx = force_any_val::<Context>().with_extension(&ctx_ext);
+        let mut ctx = force_any_val::<Context>().with_extension(&ctx_ext);
+        ctx.pre_header.version = u8::from(ErgoTreeVersion::V1) + 1;
         assert_eq!(
             reduce_to_crypto(
                 &ErgoTree::new(ErgoTreeHeader::v1(false), &expr).unwrap(),
@@ -154,10 +155,11 @@ mod tests {
         use ergotree_ir::chain::ergo_box::{ErgoBox, NonMandatoryRegisterId};
         use ergotree_ir::mir::bool_to_sigma::BoolToSigmaProp;
         use ergotree_ir::mir::deserialize_register::DeserializeRegister;
-        use ergotree_ir::sigma_protocol::sigma_boolean::SigmaBoolean;
+        use ergotree_ir::mir::expr::SubstDeserializeError;
+        use ergotree_ir::soft_fork::IsSoftForkable;
 
-        // DeserializeContext with unknown opcode (0xfd) is soft-forkable only when
-        // activated_script_version > MAX_SCRIPT_VERSION (Interpreter.scala#L249)
+        // DeserializeContext with unknown opcode (0xfd) is rejected without voted validation-rule overrides
+        // at both activated V3 and V4 (matching sigmastate-interpreter v6.0.7 default ValidationRules).
         let expr: Expr = BoolToSigmaProp {
             input: Box::new(
                 DeserializeContext {
@@ -177,10 +179,26 @@ mod tests {
         assert!(reduce_to_crypto(&tree, &ctx).is_err());
 
         ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2;
-        assert_eq!(
-            reduce_to_crypto(&tree, &ctx).unwrap().sigma_prop,
-            SigmaBoolean::TrivialProp(true)
-        );
+        assert!(reduce_to_crypto(&tree, &ctx).is_err());
+
+        // DeserializeContext type mismatch (rule 1000 CheckDeserializedScriptType) is NOT soft-forkable
+        let wrong_tpe_bytes = Expr::from(GlobalVars::Height)
+            .sigma_serialize_bytes()
+            .unwrap();
+        let wrong_tpe_ext = ContextExtension {
+            values: [(1u8, wrong_tpe_bytes.clone().into())]
+                .into_iter()
+                .collect(),
+        };
+        let mut wrong_tpe_ctx = force_any_val::<Context>().with_extension(&wrong_tpe_ext);
+        wrong_tpe_ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2;
+        let subst_err = expr.substitute_deserialize(&wrong_tpe_ctx).unwrap_err();
+        assert!(matches!(
+            subst_err,
+            SubstDeserializeError::ExprTpeError { .. }
+        ));
+        assert!(!subst_err.is_soft_fork());
+        assert!(reduce_to_crypto(&tree, &wrong_tpe_ctx).is_err());
 
         // DeserializeRegister type mismatch (ExprTpeError) is NOT soft-forkable even after soft-fork
         let reg_expr: Expr = BoolToSigmaProp {
@@ -195,9 +213,6 @@ mod tests {
         }
         .into();
         let reg_tree = ErgoTree::new(ErgoTreeHeader::v1(true), &reg_expr).unwrap();
-        let wrong_tpe_bytes = Expr::from(GlobalVars::Height)
-            .sigma_serialize_bytes()
-            .unwrap();
         let self_box = force_any_val::<ErgoBox>()
             .with_additional_registers(vec![Constant::from(wrong_tpe_bytes)].try_into().unwrap());
         let mut reg_ctx = force_any_val::<Context>();
