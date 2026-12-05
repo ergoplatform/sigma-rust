@@ -68,7 +68,8 @@ impl NonMandatoryRegisters {
 
     /// Get register value (returns None, if there is no value for the given register id)
     pub fn get(&self, reg_id: NonMandatoryRegisterId) -> Option<&RegisterValue> {
-        self.0.get(reg_id as usize)
+        self.0
+            .get(reg_id as usize - NonMandatoryRegisterId::START_INDEX)
     }
 
     /// Get register value as a Constant
@@ -344,6 +345,7 @@ mod tests {
         fn get(regs in any::<NonMandatoryRegisters>()) {
             let hash_map: HashMap<NonMandatoryRegisterId, RegisterValue> = regs.clone().into();
             hash_map.keys().try_for_each(|reg_id| {
+                prop_assert_eq![regs.get(*reg_id), hash_map.get(reg_id)];
                 prop_assert_eq![&regs.get_constant(*reg_id).unwrap().unwrap(), hash_map.get(reg_id).unwrap().as_constant().unwrap()];
                 Ok(())
             })?;
@@ -373,6 +375,41 @@ mod tests {
             NonMandatoryRegisters::new([(NonMandatoryRegisterId::R4, Constant::from(Some(1i32)))])
                 .unwrap();
         assert!(sigma_serialize_roundtrip_versioned(&regs, ErgoTreeVersion::V3).is_err())
+    }
+
+    #[test]
+    fn test_get_returns_expected_register_r4_to_r9() {
+        let single =
+            NonMandatoryRegisters::new([(NonMandatoryRegisterId::R4, Constant::from(42i32))])
+                .unwrap();
+        assert_eq!(
+            single.get(NonMandatoryRegisterId::R4),
+            Some(&RegisterValue::Parsed(Constant::from(42i32)))
+        );
+        assert_eq!(single.get(NonMandatoryRegisterId::R5), None);
+
+        let all = NonMandatoryRegisters::new([
+            (NonMandatoryRegisterId::R4, Constant::from(4i32)),
+            (NonMandatoryRegisterId::R5, Constant::from(5i32)),
+            (NonMandatoryRegisterId::R6, Constant::from(6i32)),
+            (NonMandatoryRegisterId::R7, Constant::from(7i32)),
+            (NonMandatoryRegisterId::R8, Constant::from(8i32)),
+            (NonMandatoryRegisterId::R9, Constant::from(9i32)),
+        ])
+        .unwrap();
+        for (reg_id, expected) in [
+            (NonMandatoryRegisterId::R4, 4i32),
+            (NonMandatoryRegisterId::R5, 5i32),
+            (NonMandatoryRegisterId::R6, 6i32),
+            (NonMandatoryRegisterId::R7, 7i32),
+            (NonMandatoryRegisterId::R8, 8i32),
+            (NonMandatoryRegisterId::R9, 9i32),
+        ] {
+            assert_eq!(
+                all.get(reg_id),
+                Some(&RegisterValue::Parsed(Constant::from(expected)))
+            );
+        }
     }
 
     #[test]
