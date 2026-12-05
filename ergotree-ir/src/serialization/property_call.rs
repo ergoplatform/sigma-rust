@@ -24,8 +24,14 @@ impl SigmaSerializable for PropertyCall {
         let type_id = TypeCode::sigma_parse(r)?;
         let method_id = MethodId::sigma_parse(r)?;
         let obj = Expr::sigma_parse(r)?;
-        let method =
-            SMethod::from_ids(type_id, method_id)?.specialize_for(obj.tpe(), Vec::new())?;
+        let method = SMethod::from_ids(type_id, method_id)?;
+        if r.tree_version() < method.method_raw.min_version {
+            return Err(SigmaParsingError::UnknownMethodId(
+                method_id,
+                type_id.value(),
+            ));
+        }
+        let method = method.specialize_for(obj.tpe(), Vec::new())?;
         Ok(PropertyCall::new(obj, method)?)
     }
 }
@@ -34,15 +40,39 @@ impl SigmaSerializable for PropertyCall {
 #[cfg(feature = "arbitrary")]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use crate::ergo_tree::ErgoTreeVersion;
+    use crate::mir::constant::Constant;
     use crate::mir::expr::Expr;
     use crate::mir::property_call::PropertyCall;
-    use crate::serialization::sigma_serialize_roundtrip;
+    use crate::serialization::{roundtrip_new_feature, sigma_serialize_roundtrip};
     use crate::types::scontext;
+    use crate::types::snumeric::{sint, BITWISE_INVERSE_METHOD_ID, TO_BYTES_METHOD_ID};
 
     #[test]
     fn ser_roundtrip_property() {
         let mc = PropertyCall::new(Expr::Context, scontext::DATA_INPUTS_PROPERTY.clone()).unwrap();
         let expr = Expr::PropertyCall(mc.into());
         assert_eq![sigma_serialize_roundtrip(&expr), expr];
+    }
+
+    #[test]
+    fn ser_roundtrip_property_enforces_min_version() {
+        let v3_method = sint::METHODS
+            .iter()
+            .find(|m| m.method_id() == BITWISE_INVERSE_METHOD_ID)
+            .unwrap()
+            .clone();
+        let v3_prop = PropertyCall::new(Constant::from(1i32).into(), v3_method).unwrap();
+        let v3_expr = Expr::PropertyCall(v3_prop.into());
+        roundtrip_new_feature(&v3_expr, ErgoTreeVersion::V3);
+
+        let v0_method = sint::METHODS
+            .iter()
+            .find(|m| m.method_id() == TO_BYTES_METHOD_ID)
+            .unwrap()
+            .clone();
+        let v0_prop = PropertyCall::new(Constant::from(1i32).into(), v0_method).unwrap();
+        let v0_expr = Expr::PropertyCall(v0_prop.into());
+        roundtrip_new_feature(&v0_expr, ErgoTreeVersion::V0);
     }
 }
