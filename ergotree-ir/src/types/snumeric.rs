@@ -47,7 +47,7 @@ lazy_static! {
             tpe_params: vec![],
         },
         explicit_type_args: vec![],
-        min_version: ErgoTreeVersion::V3
+        min_version: ErgoTreeVersion::V0
     };
     static ref TO_SHORT_METHOD_DESC: SMethodDesc = SMethodDesc {
         method_id: TO_SHORT_METHOD_ID,
@@ -58,7 +58,7 @@ lazy_static! {
             tpe_params: vec![],
         },
         explicit_type_args: vec![],
-        min_version: ErgoTreeVersion::V3
+        min_version: ErgoTreeVersion::V0
     };
     static ref TO_INT_METHOD_DESC: SMethodDesc = SMethodDesc {
         method_id: TO_INT_METHOD_ID,
@@ -69,7 +69,7 @@ lazy_static! {
             tpe_params: vec![],
         },
         explicit_type_args: vec![],
-        min_version: ErgoTreeVersion::V3
+        min_version: ErgoTreeVersion::V0
     };
     static ref TO_LONG_METHOD_DESC: SMethodDesc = SMethodDesc {
         method_id: TO_LONG_METHOD_ID,
@@ -80,7 +80,7 @@ lazy_static! {
             tpe_params: vec![],
         },
         explicit_type_args: vec![],
-        min_version: ErgoTreeVersion::V3
+        min_version: ErgoTreeVersion::V0
     };
     static ref TO_BIGINT_METHOD_DESC: SMethodDesc = SMethodDesc {
         method_id: TO_BIGINT_METHOD_ID,
@@ -91,7 +91,7 @@ lazy_static! {
             tpe_params: vec![],
         },
         explicit_type_args: vec![],
-        min_version: ErgoTreeVersion::V3
+        min_version: ErgoTreeVersion::V0
     };
     static ref TO_BYTES_METHOD_DESC: SMethodDesc = SMethodDesc {
         method_id: TO_BYTES_METHOD_ID,
@@ -102,7 +102,7 @@ lazy_static! {
             tpe_params: vec![],
         },
         explicit_type_args: vec![],
-        min_version: ErgoTreeVersion::V3
+        min_version: ErgoTreeVersion::V0
     };
     static ref TO_BITS_METHOD_DESC: SMethodDesc = SMethodDesc {
         method_id: TO_BITS_METHOD_ID,
@@ -113,7 +113,7 @@ lazy_static! {
             tpe_params: vec![],
         },
         explicit_type_args: vec![],
-        min_version: ErgoTreeVersion::V3
+        min_version: ErgoTreeVersion::V0
     };
     static ref BITWISE_INVERSE_METHOD_DESC: SMethodDesc = SMethodDesc {
         method_id: BITWISE_INVERSE_METHOD_ID,
@@ -479,7 +479,11 @@ pub mod sunsignedbigint {
         };
         pub(crate) static ref METHOD_DESC: Vec<SMethodDesc> = super::METHOD_DESC
             .into_iter()
-            .map(|method| specialize_method(method, SType::SUnsignedBigInt))
+            .map(|method| {
+                let mut desc = specialize_method(method, SType::SUnsignedBigInt);
+                desc.min_version = ErgoTreeVersion::V3;
+                desc
+            })
             .chain([MOD_INVERSE_METHOD_DESC.clone(), PLUS_MOD_METHOD_DESC.clone(), SUBTRACT_MOD_METHOD_DESC.clone(), MULTIPLY_MOD_METHOD_DESC.clone(), MOD_METHOD_DESC.clone(), TO_SIGNED_METHOD_DESC.clone()])
             .collect();
         /// UnsignedBigInt methods
@@ -508,6 +512,7 @@ mod test {
     #[test]
     fn byte_method_roundtrips() {
         super::sbyte::METHODS.iter().cloned().for_each(|method| {
+            let min_version = method.method_raw.min_version;
             let args = match &*method.method_raw.tpe.t_dom {
                 [SType::SByte] => vec![],
                 [SType::SByte, SType::SByte] => vec![Constant::from(1i8).into()],
@@ -515,12 +520,13 @@ mod test {
                 _ => unreachable!(),
             };
             let mc = MethodCall::new(Constant::from(1i8).into(), method, args).unwrap();
-            roundtrip_new_feature(&mc, ErgoTreeVersion::V3);
+            roundtrip_new_feature(&mc, min_version);
         });
     }
     #[test]
     fn short_method_roundtrips() {
         super::sshort::METHODS.iter().cloned().for_each(|method| {
+            let min_version = method.method_raw.min_version;
             let args = match &*method.method_raw.tpe.t_dom {
                 [SType::SShort] => vec![],
                 [SType::SShort, SType::SShort] => vec![Constant::from(1i16).into()],
@@ -528,24 +534,26 @@ mod test {
                 _ => unreachable!(),
             };
             let mc = MethodCall::new(Constant::from(1i16).into(), method, args).unwrap();
-            roundtrip_new_feature(&mc, ErgoTreeVersion::V3);
+            roundtrip_new_feature(&mc, min_version);
         });
     }
     #[test]
     fn int_method_roundtrips() {
         super::sint::METHODS.iter().cloned().for_each(|method| {
+            let min_version = method.method_raw.min_version;
             let args = match &*method.method_raw.tpe.t_dom {
                 [SType::SInt] => vec![],
                 [SType::SInt, SType::SInt] => vec![Constant::from(1i32).into()],
                 _ => unreachable!(),
             };
             let mc = MethodCall::new(Constant::from(1i32).into(), method, args).unwrap();
-            roundtrip_new_feature(&mc, ErgoTreeVersion::V3);
+            roundtrip_new_feature(&mc, min_version);
         });
     }
     #[test]
     fn long_method_roundtrips() {
         super::slong::METHODS.iter().cloned().for_each(|method| {
+            let min_version = method.method_raw.min_version;
             let args = match &*method.method_raw.tpe.t_dom {
                 [SType::SLong] => vec![],
                 [SType::SLong, SType::SLong] => vec![Constant::from(1i64).into()],
@@ -553,7 +561,7 @@ mod test {
                 _ => unreachable!(),
             };
             let mc = MethodCall::new(Constant::from(1i64).into(), method, args).unwrap();
-            roundtrip_new_feature(&mc, ErgoTreeVersion::V3);
+            roundtrip_new_feature(&mc, min_version);
         });
     }
     #[test]
@@ -563,6 +571,7 @@ mod test {
             .take(super::METHOD_DESC.len())
             .cloned()
             .for_each(|method| {
+                let min_version = method.method_raw.min_version;
                 let args = match &*method.method_raw.tpe.t_dom {
                     [SType::SBigInt] => vec![],
                     [SType::SBigInt, SType::SBigInt] => {
@@ -573,7 +582,7 @@ mod test {
                 };
                 let mc = MethodCall::new(Constant::from(BigInt256::from(1)).into(), method, args)
                     .unwrap();
-                roundtrip_new_feature(&mc, ErgoTreeVersion::V3);
+                roundtrip_new_feature(&mc, min_version);
             });
         let to_unsigned_mc = MethodCall::new(
             Constant::from(BigInt256::from(1)).into(),
