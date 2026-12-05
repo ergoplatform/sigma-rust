@@ -68,7 +68,8 @@ impl NonMandatoryRegisters {
 
     /// Get register value (returns None, if there is no value for the given register id)
     pub fn get(&self, reg_id: NonMandatoryRegisterId) -> Option<&RegisterValue> {
-        self.0.get(reg_id as usize - NonMandatoryRegisterId::START_INDEX)
+        self.0
+            .get(reg_id as usize - NonMandatoryRegisterId::START_INDEX)
     }
 
     /// Get register value as a Constant
