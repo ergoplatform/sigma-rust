@@ -1121,7 +1121,10 @@ fn proving<P: Prover + ?Sized>(
                         let res: ProofTree = hints_bag
                             .simulated_proofs()
                             .into_iter()
-                            .find(|proof| proof.image == unp_leaf.proposition())
+                            .find(|proof| {
+                                &proof.position == unp_leaf.position()
+                                    && proof.image == unp_leaf.proposition()
+                            })
                             .map(|proof| proof.unchecked_tree.into())
                             .unwrap_or_else(|| unp_leaf.clone().into());
                         Ok(Some(res))
@@ -1505,5 +1508,99 @@ mod tests {
         let ctx: Context = force_any_val::<Context>();
         let res = prover.prove(&tree, &ctx, message.as_slice(), &HintsBag::empty());
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_prove_cor_duplicate_simulated_hints_by_position() {
+        use crate::sigma_protocol::prover::hint::{
+            CommitmentHint, Hint, SecretProven, SimulatedCommitment, SimulatedSecretProof,
+        };
+        use crate::sigma_protocol::verifier::{TestVerifier, Verifier};
+
+        let secret_a = DlogProverInput::random();
+        let secret_b = DlogProverInput::random();
+        let pk_a = secret_a.public_image();
+        let pk_b = secret_b.public_image();
+        let pk_a_sb =
+            SigmaBoolean::ProofOfKnowledge(SigmaProofOfKnowledgeTree::ProveDlog(pk_a.clone()));
+
+        let expr: Expr = SigmaOr::new(vec![
+            Expr::Const(pk_a.clone().into()),
+            Expr::Const(pk_a.clone().into()),
+            Expr::Const(pk_b.into()),
+        ])
+        .unwrap()
+        .into();
+        let tree: ErgoTree = expr.try_into().unwrap();
+        let message = vec![0u8; 100];
+        let ctx: Context = force_any_val::<Context>();
+
+        let c0 = Challenge::secure_random();
+        let mut c1 = Challenge::secure_random();
+        while c1 == c0 {
+            c1 = Challenge::secure_random();
+        }
+        let (a0, z0) = dlog_protocol::interactive_prover::simulate(&pk_a, &c0);
+        let (a1, z1) = dlog_protocol::interactive_prover::simulate(&pk_a, &c1);
+
+        let pos0 = NodePosition::crypto_tree_prefix().child(0);
+        let pos1 = NodePosition::crypto_tree_prefix().child(1);
+
+        let mut hints_bag = HintsBag::empty();
+        hints_bag.add_hint(Hint::CommitmentHint(CommitmentHint::SimulatedCommitment(
+            SimulatedCommitment {
+                image: pk_a_sb.clone(),
+                commitment: a0.clone().into(),
+                position: pos0.clone(),
+            },
+        )));
+        hints_bag.add_hint(Hint::SecretProven(SecretProven::SimulatedSecretProof(
+            SimulatedSecretProof {
+                image: pk_a_sb.clone(),
+                challenge: c0.clone(),
+                unchecked_tree: UncheckedTree::UncheckedLeaf(UncheckedLeaf::UncheckedSchnorr(
+                    UncheckedSchnorr {
+                        proposition: pk_a.clone(),
+                        commitment_opt: Some(a0),
+                        challenge: c0,
+                        second_message: z0,
+                    },
+                )),
+                position: pos0,
+            },
+        )));
+        hints_bag.add_hint(Hint::CommitmentHint(CommitmentHint::SimulatedCommitment(
+            SimulatedCommitment {
+                image: pk_a_sb.clone(),
+                commitment: a1.clone().into(),
+                position: pos1.clone(),
+            },
+        )));
+        hints_bag.add_hint(Hint::SecretProven(SecretProven::SimulatedSecretProof(
+            SimulatedSecretProof {
+                image: pk_a_sb,
+                challenge: c1.clone(),
+                unchecked_tree: UncheckedTree::UncheckedLeaf(UncheckedLeaf::UncheckedSchnorr(
+                    UncheckedSchnorr {
+                        proposition: pk_a,
+                        commitment_opt: Some(a1),
+                        challenge: c1,
+                        second_message: z1,
+                    },
+                )),
+                position: pos1,
+            },
+        )));
+
+        let prover = TestProver {
+            secrets: vec![secret_b.into()],
+        };
+        let res = prover
+            .prove(&tree, &ctx, message.as_slice(), &hints_bag)
+            .unwrap();
+        let verified = TestVerifier
+            .verify(&tree, &ctx, res.proof, message.as_slice())
+            .unwrap();
+        assert!(verified.result);
     }
 }
