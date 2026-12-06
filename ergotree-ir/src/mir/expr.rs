@@ -17,7 +17,6 @@ use crate::serialization::sigma_byte_reader;
 use crate::serialization::sigma_byte_reader::SigmaByteRead;
 use crate::serialization::SigmaParsingError;
 use crate::serialization::SigmaSerializable;
-use crate::soft_fork::SoftForkError;
 use crate::source_span::Spanned;
 use crate::traversable::Traversable;
 use crate::types::stype::LiftIntoSType;
@@ -693,8 +692,6 @@ pub enum SubstDeserializeError {
     RegisterValueError(#[from] RegisterValueError),
     #[error("Error while parsing Expr from bytes: {0}")]
     ExprParsingError(#[from] SigmaParsingError),
-    #[error("{0}")]
-    SoftForkError(#[from] SoftForkError),
     #[error("Expected tpe {expected}, found {actual}")]
     ExprTpeError {
         expected: Box<SType>,

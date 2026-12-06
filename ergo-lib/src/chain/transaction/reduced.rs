@@ -2,6 +2,8 @@
 //! is augmented with ReducedInput which contains a script reduction result.
 
 use ergotree_interpreter::eval::reduce_to_crypto;
+use ergotree_interpreter::eval::EvalError;
+use ergotree_interpreter::sigma_protocol::check_soft_fork_condition;
 use ergotree_interpreter::sigma_protocol::prover::ProverError;
 use ergotree_ir::chain::context_extension::ContextExtension;
 use ergotree_ir::serialization::sigma_byte_reader::SigmaByteRead;
@@ -141,6 +143,17 @@ pub fn reduce_tx(
             let input_box = tx_context
                 .get_input_box(&input.box_id)
                 .ok_or(TransactionContextError::InputBoxNotFound(idx))?;
+            if check_soft_fork_condition(&input_box.ergo_tree, &ctx)
+                .map_err(ProverError::EvalError)
+                .map_err(|e| TxSigningError::ProverError(e, idx))?
+            {
+                return Err(TxSigningError::ProverError(
+                    ProverError::EvalError(EvalError::Misc(
+                        "Both ErgoTree version and activated version is greater than maximum supported script version".into(),
+                    )),
+                    idx,
+                ));
+            }
             let reduction_result = reduce_to_crypto(&input_box.ergo_tree, &ctx)
                 .map_err(ProverError::EvalError)
                 .map_err(|e| TxSigningError::ProverError(e, idx))?;
@@ -465,5 +478,69 @@ mod tests {
         w.put_u32(u32::MAX).unwrap();
         let result = ReducedTransaction::sigma_parse_bytes(&data);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn reduce_tx_rejects_soft_fork_version_consistently_with_prover() {
+        use ergotree_ir::chain::ergo_box::{ErgoBox, NonMandatoryRegisters};
+        use ergotree_ir::chain::tx_id::TxId;
+        use ergotree_ir::ergo_tree::{ErgoTreeHeader, ErgoTreeVersion};
+        use ergotree_ir::sigma_protocol::sigma_boolean::SigmaProp;
+        use sigma_test_util::force_any_val;
+
+        let true_expr: Expr = Constant::from(SigmaProp::new(true.into())).into();
+        let v4_tree = ErgoTree::new(
+            ErgoTreeHeader::new(0x08 | (u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1))
+                .unwrap(),
+            &true_expr,
+        )
+        .unwrap();
+        let v3_tree = ErgoTree::new(
+            ErgoTreeHeader::new(0x08 | u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION)).unwrap(),
+            &true_expr,
+        )
+        .unwrap();
+
+        let make_tx_ctx = |tree: ErgoTree| {
+            let input_box = ErgoBox::new(
+                BoxValue::SAFE_USER_MIN,
+                tree,
+                None,
+                NonMandatoryRegisters::empty(),
+                0,
+                TxId::zero(),
+                0,
+            )
+            .unwrap();
+            let output = ErgoBoxCandidateBuilder::new(
+                BoxValue::SAFE_USER_MIN,
+                ErgoTree::try_from(true_expr.clone()).unwrap(),
+                0,
+            )
+            .build()
+            .unwrap();
+            let unsigned_tx = UnsignedTransaction::new_from_vec(
+                vec![UnsignedInput::new(
+                    input_box.box_id(),
+                    ContextExtension::empty(),
+                )],
+                vec![],
+                vec![output],
+            )
+            .unwrap();
+            TransactionContext::new(unsigned_tx, vec![input_box], vec![]).unwrap()
+        };
+
+        let mut state_ctx = force_any_val::<ErgoStateContext>();
+        // pre_header.version = MAX_SCRIPT_VERSION + 2 => activated_script_version = V4 (> MAX_SCRIPT_VERSION)
+        state_ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2;
+
+        // Parsed V4 box at activated = V4 must be rejected by reduce_tx just like Prover::prove
+        assert!(matches!(
+            reduce_tx(make_tx_ctx(v4_tree), &state_ctx),
+            Err(TxSigningError::ProverError(ProverError::EvalError(_), 0))
+        ));
+        // Parsed V3 box at activated = V4 remains valid
+        assert!(reduce_tx(make_tx_ctx(v3_tree), &state_ctx).is_ok());
     }
 }

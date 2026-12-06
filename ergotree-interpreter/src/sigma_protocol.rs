@@ -113,10 +113,12 @@ pub const SOUNDNESS_BITS: usize = 192;
 /// A size of challenge in Sigma protocols, in bytes
 pub const SOUNDNESS_BYTES: usize = SOUNDNESS_BITS / 8;
 
-pub(crate) fn check_soft_fork_condition(
-    tree: &ErgoTree,
-    ctx: &Context<'_>,
-) -> Result<bool, EvalError> {
+/// Checks soft-fork version condition for an [`ErgoTree`] against the activated script version in `ctx`.
+///
+/// Returns `Ok(true)` when both `ctx.activated_script_version()` and the parsed tree version exceed
+/// [`ErgoTreeVersion::MAX_SCRIPT_VERSION`], `Err(EvalError::Misc(_))` when `activated_script_version <= MAX_SCRIPT_VERSION`
+/// and `tree_version > activated_script_version`, and `Ok(false)` otherwise.
+pub fn check_soft_fork_condition(tree: &ErgoTree, ctx: &Context<'_>) -> Result<bool, EvalError> {
     // Mirrors `ErgoTreeSerializer.deserializeErgoTree`: an `UnparsedErgoTree` is constructed
     // with `ErgoTree.DefaultHeader` (version 0), so only parsed trees with
     // `version > MAX_SCRIPT_VERSION` trigger version-based soft-fork acceptance.

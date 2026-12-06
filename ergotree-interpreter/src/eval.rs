@@ -2,7 +2,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Display;
-use ergotree_ir::ergo_tree::{ErgoTree, ErgoTreeVersion};
+use ergotree_ir::ergo_tree::ErgoTree;
 use ergotree_ir::mir::constant::TryExtractInto;
 use ergotree_ir::sigma_protocol::sigma_boolean::SigmaProp;
 use snumeric::numeric_method_evalfn;
@@ -161,9 +161,7 @@ pub fn reduce_to_crypto(tree: &ErgoTree, ctx: &Context) -> Result<ReductionResul
     // trees the JVM accepts — a consensus divergence on any caller (the node)
     // that doesn't set it.
     let tree_version = tree.header()?.version();
-    if ctx.activated_script_version() <= ErgoTreeVersion::MAX_SCRIPT_VERSION
-        && tree_version > ctx.activated_script_version()
-    {
+    if tree_version > ctx.activated_script_version() {
         return Err(EvalError::Misc(format!(
             "ErgoTree version {tree_version:?} is higher than activated {:?}",
             ctx.activated_script_version()
@@ -552,5 +550,38 @@ mod test {
             v1: 1
         "#]]
         .assert_eq(&res.diag.to_string());
+    }
+
+    #[test]
+    fn reduce_to_crypto_rejects_version_above_activated_in_soft_fork() {
+        use ergotree_ir::{
+            ergo_tree::{ErgoTreeHeader, ErgoTreeVersion},
+            mir::constant::Constant,
+            sigma_protocol::sigma_boolean::SigmaProp,
+        };
+
+        let true_expr: Expr =
+            Constant::from(SigmaProp::new(SigmaBoolean::TrivialProp(true))).into();
+        let v4_tree = ErgoTree::new(
+            ErgoTreeHeader::new(0x08 | (u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 1))
+                .unwrap(),
+            &true_expr,
+        )
+        .unwrap();
+        let v5_tree = ErgoTree::new(
+            ErgoTreeHeader::new(0x08 | (u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2))
+                .unwrap(),
+            &true_expr,
+        )
+        .unwrap();
+
+        let mut ctx = force_any_val::<Context>();
+        // pre_header.version = MAX_SCRIPT_VERSION + 2 => activated_script_version = MAX_SCRIPT_VERSION + 1 (V4)
+        ctx.pre_header.version = u8::from(ErgoTreeVersion::MAX_SCRIPT_VERSION) + 2;
+
+        // Parsed V4 evaluates when activated = V4 (4 > 4 is false)
+        assert!(reduce_to_crypto(&v4_tree, &ctx).is_ok());
+        // Parsed V5 (> activated V4) must be rejected consistently with JVM VersionContext
+        assert!(reduce_to_crypto(&v5_tree, &ctx).is_err());
     }
 }

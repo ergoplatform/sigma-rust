@@ -69,21 +69,6 @@ where
     }
 }
 
-/// Executes `f` and returns its output. If `f` raises an error caused by a [`SoftForkError`], then `when_soft_fork` will be executed, otherwise the error will be returned as-is
-pub fn try_soft_forkable<T, E>(
-    f: impl FnOnce() -> Result<T, E>,
-    when_soft_fork: impl FnOnce() -> T,
-) -> Result<T, E>
-where
-    E: core::error::Error + 'static,
-{
-    match f() {
-        Ok(t) => Ok(t),
-        Err(e) if e.is_soft_fork() => Ok(when_soft_fork()),
-        Err(e) => Err(e),
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
