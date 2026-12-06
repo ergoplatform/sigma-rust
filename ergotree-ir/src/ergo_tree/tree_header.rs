@@ -55,6 +55,9 @@ impl ErgoTreeHeader {
         let version = ErgoTreeVersion::parse_version(header_byte);
         let has_size = header_byte & Self::HAS_SIZE_FLAG != 0;
         let is_constant_segregation = header_byte & Self::CONSTANT_SEGREGATION_FLAG != 0;
+        if version != ErgoTreeVersion::V0 && !has_size {
+            return Err(ErgoTreeHeaderError::MissingSizeBit(header_byte));
+        }
         Ok(ErgoTreeHeader {
             version,
             is_constant_segregation,
@@ -117,6 +120,10 @@ pub enum ErgoTreeHeaderError {
     /// IO error
     #[error("IO error: {0}")]
     IoError(String),
+    /// Size bit must be set for version > 0 (rule 1012 `CheckHeaderSizeBit`)
+    #[error("Size bit must be set for ErgoTree version > 0, got header byte {0:#04x}")]
+    #[from(ignore)]
+    MissingSizeBit(u8),
 }
 
 /// ErgoTree version 0..=7, should fit in 3 bits

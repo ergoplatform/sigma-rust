@@ -443,7 +443,13 @@ impl Expr {
                             None => default.as_deref().cloned(),
                         };
                         match expr {
-                            Some(expr) => (tpe, expr),
+                            Some(expr) if expr.tpe() == *tpe => (tpe, expr),
+                            Some(expr) => {
+                                return Err(SubstDeserializeError::ExprTpeError {
+                                    expected: tpe.clone().into(),
+                                    actual: expr.tpe().into(),
+                                })
+                            }
                             None => return Ok(()), // When script in register is not found, and default is not defined, leave DeserializeRegisterNode unchanged, which will error on evaluation
                         }
                     }
@@ -452,8 +458,8 @@ impl Expr {
                 };
                 if parsed_expr.tpe() != *tpe {
                     return Err(SubstDeserializeError::ExprTpeError {
-                        expected: tpe.clone(),
-                        actual: parsed_expr.tpe(),
+                        expected: tpe.clone().into(),
+                        actual: parsed_expr.tpe().into(),
                     });
                 }
                 *expr = parsed_expr;
@@ -687,7 +693,10 @@ pub enum SubstDeserializeError {
     #[error("Error while parsing Expr from bytes: {0}")]
     ExprParsingError(#[from] SigmaParsingError),
     #[error("Expected tpe {expected}, found {actual}")]
-    ExprTpeError { expected: SType, actual: SType },
+    ExprTpeError {
+        expected: Box<SType>,
+        actual: Box<SType>,
+    },
 }
 
 impl<T: TryFrom<Expr>> TryExtractFrom<Expr> for T {
