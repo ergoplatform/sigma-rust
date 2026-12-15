@@ -199,4 +199,28 @@ mod global_some_type_arg_tests {
         ]);
         assert!(tree.map_or(true, |t| t.proposition().is_err()));
     }
+
+    // The other explicit-type mismatches that sigmastate 6.0.7 reduces to true with
+    // .isDefined (cafebedouin's review on #1006). Rejected for now, like the one above.
+    #[test]
+    fn other_some_mismatches_is_defined_are_rejected_for_now() {
+        let trees: [&[u8]; 3] = [
+            // sigmaProp(Global.some[Int](1L).isDefined)
+            &[
+                0x0b, 0x0a, 0xd1, 0xe6, 0xdc, 0x6a, 0x09, 0xdd, 0x01, 0x05, 0x02, 0x04,
+            ],
+            // sigmaProp(Global.some[Coll[Byte]](1).isDefined)
+            &[
+                0x0b, 0x0a, 0xd1, 0xe6, 0xdc, 0x6a, 0x09, 0xdd, 0x01, 0x04, 0x02, 0x0e,
+            ],
+            // sigmaProp(Global.some[(Int, Long)]((1, 2): (Int, Int)).isDefined)
+            &[
+                0x0b, 0x0c, 0xd1, 0xe6, 0xdc, 0x6a, 0x09, 0xdd, 0x01, 0x58, 0x02, 0x04, 0x40, 0x05,
+            ],
+        ];
+        for bytes in trees {
+            let tree = crate::ergo_tree::ErgoTree::sigma_parse_bytes(bytes);
+            assert!(tree.map_or(true, |t| t.proposition().is_err()));
+        }
+    }
 }
