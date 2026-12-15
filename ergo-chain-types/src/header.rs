@@ -664,7 +664,10 @@ mod numeric_range_tests {
             [0xff, 0xff, 0xff, 0xff, 0x0f],
         ] {
             let bad = replace_once(&bytes, &[0xff, 0xff, 0xff, 0xff, 0x07], &over);
-            assert!(Header::scorex_parse_bytes(&bad).is_err());
+            assert!(matches!(
+                Header::scorex_parse_bytes(&bad),
+                Err(ScorexParsingError::ValueOutOfBounds(_))
+            ));
         }
     }
 
@@ -695,11 +698,17 @@ mod numeric_range_tests {
         let mut over = prefix.to_vec();
         over.extend_from_slice(&[0x20, 0x80]);
         over.extend_from_slice(&[0; 31]);
-        assert!(Header::scorex_parse_bytes(&over).is_err());
+        assert!(matches!(
+            Header::scorex_parse_bytes(&over),
+            Err(ScorexParsingError::ValueOutOfBounds(_))
+        ));
         let mut over_padded = prefix.to_vec();
         over_padded.extend_from_slice(&[0x21, 0x00, 0x80]);
         over_padded.extend_from_slice(&[0; 31]);
-        assert!(Header::scorex_parse_bytes(&over_padded).is_err());
+        assert!(matches!(
+            Header::scorex_parse_bytes(&over_padded),
+            Err(ScorexParsingError::ValueOutOfBounds(_))
+        ));
     }
 
     #[test]
