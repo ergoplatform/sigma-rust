@@ -1324,6 +1324,20 @@ mod depth_limit_tests {
     }
 
     #[test]
+    fn size_flagged_tree_with_a_type_too_deep_rejects_instead_of_degrading() {
+        // Coll^n[Byte] is `0c`×(n−2) `1a`: its innermost code is read n − 2 types deep,
+        // so n = 10 is the deepest that parses (`MAX_TYPE_DEPTH` = 8).
+        assert!(matches!(
+            ErgoTree::sigma_parse_bytes(&tree_with_constant(&coll_n_byte(10))),
+            Ok(ErgoTree::Parsed(_))
+        ));
+        assert!(matches!(
+            ErgoTree::sigma_parse_bytes(&tree_with_constant(&coll_n_byte(11))),
+            Err(SigmaParsingError::TypeDepthExceeded(9))
+        ));
+    }
+
+    #[test]
     fn size_flagged_tree_continues_from_the_outer_level() {
         // At outer level l (2 for a Box in an extension value), the constant reaches l + n.
         let parse_at_level = |l: usize, n: usize| {
