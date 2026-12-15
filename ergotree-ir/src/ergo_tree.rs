@@ -1232,6 +1232,11 @@ mod depth_limit_tests {
     //! `DeserializeCallDepthExceeded` is a `SerializerException`, so a too-deep tree
     //! rejects. A degrade does not restore the level: whatever the failed parse reached
     //! stays on the reader.
+    //!
+    //! The reference bounds the nesting of a type descriptor separately (sigmastate
+    //! v6.0.7 `SigmaConstants.MaxTypeDepth` = 8), and `Coll^n[Byte]` as `coll_n_byte`
+    //! writes it passes that bound only up to n = 10. So the tests below start the
+    //! reader near `MaxTreeDepth` and reach it with such a value.
     use super::*;
     use crate::chain::ergo_box::box_value::BoxValue;
     use crate::chain::ergo_box::{ErgoBox, NonMandatoryRegisters};
@@ -1320,35 +1325,41 @@ mod depth_limit_tests {
 
     #[test]
     fn size_flagged_tree_continues_from_the_outer_level() {
-        // At outer level 2 (a Box in an extension value), the constant reaches 2 + n.
-        let parse_at_level_2 = |n: usize| {
+        // At outer level l (2 for a Box in an extension value), the constant reaches l + n.
+        let parse_at_level = |l: usize, n: usize| {
             let bytes = tree_with_constant(&coll_n_byte(n));
             let mut r = from_bytes(&bytes);
-            r.set_level(2).unwrap();
+            r.set_level(l).unwrap();
             let tree = ErgoTree::sigma_parse(&mut r);
             (tree, r.level())
         };
-        let (tree, level) = parse_at_level_2(108);
+        let (tree, level) = parse_at_level(2, 10);
         assert!(matches!(tree, Ok(ErgoTree::Parsed(_))));
         assert_eq!(level, 2, "a parsed tree releases every level it took");
-        assert!(depth_exceeded(parse_at_level_2(109).0));
+        let (tree, level) = parse_at_level(100, 10);
+        assert!(matches!(tree, Ok(ErgoTree::Parsed(_))));
+        assert_eq!(level, 100, "a parsed tree releases every level it took");
+        assert!(depth_exceeded(parse_at_level(101, 10).0));
     }
 
     #[test]
     fn degraded_tree_leaves_its_levels_on_the_reader() {
         // SANTA `Transaction.degraded_tree_depth_leak`: output 0's tree degrades at level
         // 10, and output 1's R4 Coll^n[Byte] (a value level and n data levels) starts there.
-        let parse_tree_then_value = |n: usize| {
+        // The reader starts `start` levels deep, so the tree degrades at `start` + 10.
+        let parse_tree_then_value = |start: usize, n: usize| {
             let mut bytes = base16::decode(DEGRADING_TREE.as_bytes()).unwrap();
             bytes.extend(coll_n_byte(n));
             let mut r = from_bytes(&bytes);
+            r.set_level(start).unwrap();
             let tree = ErgoTree::sigma_parse(&mut r).unwrap();
             assert!(matches!(tree, ErgoTree::Unparsed { .. }));
-            assert_eq!(r.level(), 10);
+            assert_eq!(r.level(), start + 10);
             Expr::sigma_parse(&mut r)
         };
-        assert!(parse_tree_then_value(99).is_ok());
-        assert!(depth_exceeded(parse_tree_then_value(100)));
+        assert!(parse_tree_then_value(0, 10).is_ok());
+        assert!(parse_tree_then_value(90, 9).is_ok());
+        assert!(depth_exceeded(parse_tree_then_value(90, 10)));
     }
 
     #[test]
@@ -1368,16 +1379,22 @@ mod depth_limit_tests {
 
     #[test]
     fn depth_error_escapes_nested_size_flagged_trees() {
-        // A Box constant whose size-flagged tree holds Coll^110[Byte] (110 levels on its
-        // own reader) inside another size-flagged tree: 1 + 110 rejects both trees
-        // instead of degrading either.
-        let inner = tree_with_constant(&coll_n_byte(110));
+        // A Box constant whose size-flagged tree holds Coll^10[Byte] (10 levels on its
+        // own reader) inside another size-flagged tree, on a reader 100 levels deep:
+        // 100 + 1 + 10 rejects both trees instead of degrading either.
+        let inner = tree_with_constant(&coll_n_byte(10));
         assert!(matches!(
             ErgoTree::sigma_parse_bytes(&inner),
             Ok(ErgoTree::Parsed(_))
         ));
         let outer = tree_with_constant(&box_constant(&inner));
-        assert!(depth_exceeded(ErgoTree::sigma_parse_bytes(&outer)));
+        let parse_at_level = |l: usize| {
+            let mut r = from_bytes(&outer);
+            r.set_level(l).unwrap();
+            ErgoTree::sigma_parse(&mut r)
+        };
+        assert!(matches!(parse_at_level(99), Ok(ErgoTree::Parsed(_))));
+        assert!(depth_exceeded(parse_at_level(100)));
     }
 }
 
