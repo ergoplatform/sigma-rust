@@ -205,6 +205,36 @@ it('node REST helpers: proof collection rethrows local errors unchanged without 
 // particular the timeout functionality for HTTP requests requires the window object from the
 // web APIs, thus requiring a web browser to run.
 
+it('node REST API: peer_discovery ends when /peers/all fails', async () => {
+    // Only the /info request of the active node succeeds, and the clock runs 100 times faster
+    const active = "http://127.0.0.2:9053/";
+    const inactive = "http://127.0.0.1:9053/";
+    const { fetch, setTimeout } = window;
+    const now = performance.now.bind(performance);
+    window.fetch = async request => {
+        if (request.url === active + "info") {
+            const response = new Response(JSON.stringify({ name: "node", appVersion: "6.0.9" }));
+            return Object.defineProperty(response, "url", { value: request.url });
+        }
+        throw new TypeError("Failed to fetch");
+    };
+    window.setTimeout = (callback, delay) => setTimeout(callback, delay / 100);
+    performance.now = () => now() * 100;
+    try {
+        const start = performance.now();
+        const seeds = [active, inactive].map(url => new URL(url));
+        await ergo_wasm.peer_discovery(seeds, 20, 340, true);
+        const seconds = (performance.now() - start) / 1000;
+        // 180 seconds are the waiting time at the end, the search itself may take 160 seconds.
+        // With a timeout below 360 seconds the timer for the end of the search has ended when
+        // the call returns, so nothing is left running after this test.
+        assert(seconds < 260, `took ${seconds} seconds`);
+    } finally {
+        Object.assign(window, { fetch, setTimeout });
+        delete performance.now;
+    }
+});
+
 it('node REST API: peer_discovery endpoint', async () => {
     const seeds = get_ergo_node_seeds();
     // Limit to 150 simultaneous HTTP requests and search for peers for 140 seconds (remember
