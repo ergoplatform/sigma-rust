@@ -158,7 +158,8 @@ async fn peer_discovery_impl_chrome(
         let (tx, rx) = futures::channel::oneshot::channel::<()>();
         wasm_bindgen_futures::spawn_local(async move {
             wasmtimer::tokio::sleep(settings.global_timeout).await;
-            tx.send(()).unwrap();
+            // The receiver is dropped if the discovery has already finished
+            let _ = tx.send(());
         });
         rx.into_stream()
     };
