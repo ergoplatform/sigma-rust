@@ -460,6 +460,10 @@ fn spawn_http_request_task_chrome(
                                                 let _ =
                                                     tx_msg.send(Msg::PreflightRequestFailed).await;
                                             });
+                                        } else {
+                                            let _ = tx_msg
+                                                .send(Msg::PeersAllRequestFailedWithoutTimeout(url))
+                                                .await;
                                         }
                                     } else {
                                         let _ = tx_msg
