@@ -232,6 +232,30 @@ it('node REST API: peer_discovery endpoint (INCREMENTAL VERSION)', async () => {
     assert(scan_1_len <= scan_2_len, "Should have found more peers after second scan!");
 });
 
+it('node REST API: peer_discovery has no error after an early end', async () => {
+    // No node answers, and the clock runs 100 times faster
+    const { fetch, setTimeout, onerror } = window;
+    const now = performance.now.bind(performance);
+    const errors = [];
+    window.fetch = async () => { throw new TypeError("Failed to fetch"); };
+    window.setTimeout = (callback, delay) => setTimeout(callback, delay / 100);
+    performance.now = () => now() * 100;
+    window.onerror = message => { errors.push(message); return true; };
+    const on_rejection = event => { errors.push(event.reason); event.preventDefault(); };
+    window.addEventListener("unhandledrejection", on_rejection);
+    try {
+        // The search stops at once and the call returns after 180 seconds. The timer for the
+        // end of the search is set to 300 seconds.
+        await ergo_wasm.peer_discovery([new URL("http://127.0.0.1:9053")], 20, 480, true);
+        await new Promise(resolve => window.setTimeout(resolve, 200000));
+        expect(errors.map(String)).to.deep.equal([]);
+    } finally {
+        window.removeEventListener("unhandledrejection", on_rejection);
+        Object.assign(window, { fetch, setTimeout, onerror });
+        delete performance.now;
+    }
+});
+
 // Known-live mainnet nodes (REST API on :9053) used as fallbacks for network-dependent tests.
 const MAINNET_NODE_URLS = [
     "http://213.239.193.208:9053",
