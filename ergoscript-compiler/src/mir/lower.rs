@@ -1,7 +1,6 @@
 use ergotree_ir::mir::bin_op::ArithOp;
 use ergotree_ir::mir::bin_op::BinOp;
 use ergotree_ir::mir::bin_op::BinOpKind;
-use ergotree_ir::mir::constant::Constant;
 use ergotree_ir::mir::expr::Expr;
 use ergotree_ir::mir::global_vars::GlobalVars;
 use hir::BinaryOp;
@@ -27,37 +26,31 @@ impl MirLoweringError {
 }
 
 pub fn lower(hir_expr: hir::Expr) -> Result<Expr, MirLoweringError> {
-    let mir: Expr = match &hir_expr.kind {
+    let mir: Expr = match hir_expr.kind {
         hir::ExprKind::GlobalVars(hir) => match hir {
             hir::GlobalVars::Height => GlobalVars::Height.into(),
         },
-        hir::ExprKind::Ident(_) => {
+        hir::ExprKind::Ident(ident) => {
             return Err(MirLoweringError::new(
-                format!("MIR error: Unresolved Ident {0:?}", hir_expr),
+                format!("MIR error: Unresolved Ident {ident}"),
                 hir_expr.span,
             ))
         }
         hir::ExprKind::Binary(hir) => {
-            let l = lower(*hir.lhs.clone())?;
-            let r = lower(*hir.rhs.clone())?;
+            let l = lower(*hir.lhs)?;
+            let r = lower(*hir.rhs)?;
             BinOp {
-                kind: hir.op.node.clone().into(),
+                kind: hir.op.node.into(),
                 left: l.into(),
                 right: r.into(),
             }
             .into()
         }
-        hir::ExprKind::Literal(hir) => {
-            let constant: Constant = match *hir {
-                hir::Literal::Int(v) => v.into(),
-                hir::Literal::Long(v) => v.into(),
-            };
-            constant.into()
-        }
+        hir::ExprKind::Literal(value) => value.into(),
     };
-    let hir_tpe = hir_expr.tpe.clone().ok_or_else(|| {
+    let hir_tpe = hir_expr.tpe.ok_or_else(|| {
         MirLoweringError::new(
-            format!("MIR error: missing tpe for HIR: {0:?}", hir_expr),
+            "MIR error: missing type for HIR expression".into(),
             hir_expr.span,
         )
     })?;
@@ -68,7 +61,7 @@ pub fn lower(hir_expr: hir::Expr) -> Result<Expr, MirLoweringError> {
             format!(
                 "MIR error: lowered MIR type != HIR type ({0:?} != {1:?})",
                 mir.tpe(),
-                hir_expr.tpe
+                hir_tpe
             ),
             hir_expr.span,
         ))

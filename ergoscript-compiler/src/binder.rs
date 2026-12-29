@@ -32,30 +32,45 @@ impl Binder {
         Binder { env }
     }
 
-    pub fn bind(&self, expr: Expr) -> Result<Expr, BinderError> {
-        rewrite(expr, &self.env)
+    pub fn bind(&self, mut expr: Expr) -> Result<Expr, BinderError> {
+        hir::rewrite(&mut expr, &|e| {
+            let ExprKind::Ident(ident) = &e.kind else {
+                return Ok(());
+            };
+            // The current lexer also emits Ident for these ErgoScript keywords
+            // and literals. They must never resolve to environment constants.
+            if matches!(
+                ident.as_str(),
+                "case"
+                    | "else"
+                    | "false"
+                    | "function"
+                    | "if"
+                    | "match"
+                    | "null"
+                    | "return"
+                    | "then"
+                    | "true"
+            ) {
+                return Err(BinderError::new(
+                    format!("Expected an identifier, found {ident}"),
+                    e.span,
+                ));
+            }
+            if let Some(value) = self.env.get(ident) {
+                *e = Expr::constant(value.clone(), e.span);
+            } else if ident == "HEIGHT" {
+                let height = GlobalVars::Height;
+                e.tpe = Some(height.tpe());
+                e.kind = height.into();
+            } else {
+                return Err(BinderError::new(
+                    format!("Unresolved identifier: {ident}"),
+                    e.span,
+                ));
+            }
+            Ok(())
+        })?;
+        Ok(expr)
     }
-}
-
-fn rewrite(expr: Expr, env: &ScriptEnv) -> Result<Expr, BinderError> {
-    hir::rewrite(expr, |e| {
-        Ok(match &e.kind {
-            ExprKind::Ident(ident) => match env.get(ident) {
-                Some(_) => todo!(),
-                None => match ident.as_ref() {
-                    "HEIGHT" => {
-                        let v = GlobalVars::Height;
-                        let tpe = v.tpe();
-                        Some(Expr {
-                            kind: v.into(),
-                            span: e.span,
-                            tpe: tpe.into(),
-                        })
-                    }
-                    _ => None,
-                },
-            },
-            _ => None,
-        })
-    })
 }

@@ -3,6 +3,7 @@
 
 mod rewrite;
 
+use ergotree_ir::mir::constant::Constant;
 use ergotree_ir::types::stype::SType;
 pub use rewrite::rewrite;
 
@@ -16,17 +17,7 @@ extern crate derive_more;
 use derive_more::From;
 
 pub fn lower(ast: ast::Root) -> Result<Expr, HirLoweringError> {
-    let exprs: Vec<ast::Expr> = ast.children().collect();
-    if exprs.len() > 1 {
-        return Err(HirLoweringError::new(
-            format!("More than one root expr found: {:?}", exprs),
-            ast.span(),
-        ));
-    }
-    let first_expr = exprs
-        .first()
-        .ok_or_else(|| AstError::new(format!("Cannot parse empty root: {:?}", ast), ast.span()))?;
-    Expr::lower(first_expr)
+    Expr::lower(&ast.expr()?)
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -59,6 +50,14 @@ impl From<AstError> for HirLoweringError {
 }
 
 impl Expr {
+    pub fn constant(value: Constant, span: TextRange) -> Self {
+        Self {
+            tpe: Some(value.tpe.clone()),
+            kind: ExprKind::Literal(value),
+            span,
+        }
+    }
+
     pub fn lower(expr: &ast::Expr) -> Result<Expr, HirLoweringError> {
         match expr {
             ast::Expr::BinaryExpr(ast) => Ok(Expr {
@@ -75,20 +74,11 @@ impl Expr {
                 })
             }
             ast::Expr::Literal(ast) => {
-                let v = ast.parse()?;
-                let expr = match v {
-                    ast::LiteralValue::Int(v) => Expr {
-                        kind: Literal::Int(v).into(),
-                        span: ast.span(),
-                        tpe: Some(SType::SInt),
-                    },
-                    ast::LiteralValue::Long(v) => Expr {
-                        kind: Literal::Long(v).into(),
-                        span: ast.span(),
-                        tpe: Some(SType::SLong),
-                    },
+                let value = match ast.parse()? {
+                    ast::LiteralValue::Int(v) => v.into(),
+                    ast::LiteralValue::Long(v) => v.into(),
                 };
-                Ok(expr)
+                Ok(Expr::constant(value, ast.span()))
             }
         }
     }
@@ -148,7 +138,7 @@ pub enum ExprKind {
     Ident(String),
     Binary(Binary),
     GlobalVars(GlobalVars),
-    Literal(Literal),
+    Literal(Constant),
     // ...
     // Block
     // ValNode
@@ -185,12 +175,6 @@ impl GlobalVars {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone)]
-pub enum Literal {
-    Int(i32),
-    Long(i64),
-}
-
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
@@ -213,9 +197,7 @@ mod tests {
             expect![[r#"
             Expr {
                 kind: Literal(
-                    Long(
-                        42,
-                    ),
+                    "42: SLong",
                 ),
                 span: 0..3,
                 tpe: Some(
