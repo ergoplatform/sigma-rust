@@ -99,7 +99,116 @@ fn check(input: &str, expected_tree: expect_test::Expect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ergotree_ir::mir::{constant::Constant, expr::Expr};
+    use ergotree_ir::serialization::SigmaSerializable;
+    use ergotree_ir::sigma_protocol::sigma_boolean::SigmaBoolean;
     use expect_test::expect;
+
+    fn with_binding(name: &str, value: Constant) -> ScriptEnv {
+        let mut env = ScriptEnv::new();
+        env.insert(name, value);
+        env
+    }
+
+    #[test]
+    fn environment_preserves_constant_types_and_values() {
+        for value in [
+            Constant::from(i8::MIN),
+            i16::MAX.into(),
+            i32::MIN.into(),
+            i64::MAX.into(),
+            false.into(),
+            vec![0u8, 128, 255].into(),
+            (42i32, true).into(),
+        ] {
+            let expr = compile_expr("x", with_binding("x", value.clone())).unwrap();
+            assert_eq!(expr, Expr::Const(value));
+        }
+    }
+
+    #[test]
+    fn bound_expressions_match_scala() {
+        // sigma-state 6.0.10, VersionContext.withVersions(0, 0)
+        // ValueSerializer.serialize(compiler.compile(Map("x" -> 123), "HEIGHT + x").buildTree)
+        let expr = compile_expr("HEIGHT + x", with_binding("x", 123i32.into())).unwrap();
+        assert_eq!(
+            expr.sigma_serialize_bytes().unwrap(),
+            [0x9a, 0xa3, 0x04, 0xf6, 0x01]
+        );
+
+        // ErgoTree.fromProposition for policy = CSigmaProp(TrivialProp(flag)).
+        for (flag, opcode) in [(false, 0xd2), (true, 0xd3)] {
+            let value = Constant::from(SigmaBoolean::TrivialProp(flag));
+            let tree = compile("policy", with_binding("policy", value.clone())).unwrap();
+            let bytes = tree.sigma_serialize_bytes().unwrap();
+            assert_eq!(bytes, [0x00, 0x08, opcode]);
+            let parsed = ErgoTree::sigma_parse_bytes(&bytes).unwrap();
+            assert_eq!(parsed.proposition().unwrap(), Expr::Const(value));
+        }
+    }
+
+    #[test]
+    fn latest_binding_precedes_builtins_and_is_case_sensitive() {
+        let mut env = ScriptEnv::new();
+        assert_eq!(env.insert("HEIGHT", 1i32.into()), None);
+        assert_eq!(env.insert("HEIGHT", 2i64.into()), Some(1i32.into()));
+        assert_eq!(env.get("HEIGHT"), Some(&2i64.into()));
+        assert_eq!(env.get("height"), None);
+        assert_eq!(
+            compile_expr("HEIGHT", env).unwrap(),
+            Expr::Const(2i64.into())
+        );
+        assert!(compile_expr("height", with_binding("HEIGHT", 1i32.into())).is_err());
+    }
+
+    #[test]
+    fn nested_operands_bind_just_like_source_literals() {
+        let mut env = with_binding("x", 2i32.into());
+        env.insert("y", 3i32.into());
+        assert_eq!(
+            compile_expr("x + HEIGHT - x * y / x", env).unwrap(),
+            compile_expr("2 + HEIGHT - 2 * 3 / 2", ScriptEnv::new()).unwrap(),
+        );
+        assert_eq!(
+            compile_expr("amount + 1L", with_binding("amount", 7i64.into())).unwrap(),
+            compile_expr("7L + 1L", ScriptEnv::new()).unwrap(),
+        );
+    }
+
+    #[test]
+    fn unsupported_bound_arithmetic_is_rejected_even_below_the_root() {
+        for (source, value) in [
+            ("x + x", true.into()),
+            ("x * x", vec![1u8, 2].into()),
+            ("HEIGHT + x + HEIGHT", 1i64.into()),
+            ("1 + 2 / x", false.into()),
+        ] {
+            assert!(matches!(
+                compile_expr(source, with_binding("x", value)),
+                Err(CompileError::TypeInferenceError(_))
+            ));
+        }
+        assert!(matches!(
+            compile_expr("x + missing + 1", with_binding("x", 1i32.into())),
+            Err(CompileError::BinderError(_))
+        ));
+    }
+
+    #[test]
+    fn bindings_cannot_turn_unsupported_syntax_into_identifiers() {
+        for source in ["x(1)", "val x = 1\nx", "x val y = 1", "-x x"] {
+            assert!(
+                compile_expr(source, with_binding("x", 1i32.into())).is_err(),
+                "{source}"
+            );
+        }
+        for name in ["true", "false", "null", "if", "else"] {
+            assert!(
+                compile_expr(name, with_binding(name, 1i32.into())).is_err(),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn test_height() {

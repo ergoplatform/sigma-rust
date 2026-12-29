@@ -1,3 +1,4 @@
+use ergotree_ir::types::stype::SType;
 use rowan::TextRange;
 
 use crate::error::pretty_error_desc;
@@ -22,30 +23,25 @@ impl TypeInferenceError {
     }
 }
 
-pub fn assign_type(expr: Expr) -> Result<Expr, TypeInferenceError> {
-    hir::rewrite(expr, |e| {
-        Ok(match &e.kind {
-            ExprKind::Binary(Binary { op, lhs, rhs }) => match op.node {
-                hir::BinaryOp::Plus => {
-                    let l = assign_type(*lhs.clone())?;
-                    let r = assign_type(*rhs.clone())?;
-                    let tpe = l.tpe.clone();
-                    Some(Expr {
-                        kind: Binary {
-                            op: op.clone(),
-                            lhs: l.into(),
-                            rhs: r.into(),
-                        }
-                        .into(),
-                        span: e.span,
-                        tpe,
-                    })
-                }
-                _ => todo!(),
-            },
-            _ => None,
-        })
-    })
+pub fn assign_type(mut expr: Expr) -> Result<Expr, TypeInferenceError> {
+    hir::rewrite(&mut expr, &|e| {
+        if let ExprKind::Binary(Binary { op, lhs, rhs }) = &e.kind {
+            // All currently supported binary operators are arithmetic. Check
+            // every pair here, since the final IR type check only sees the root.
+            if lhs.tpe != rhs.tpe || !matches!(lhs.tpe, Some(SType::SInt | SType::SLong)) {
+                return Err(TypeInferenceError::new(
+                    format!(
+                        "Expected two Int or two Long operands for {:?}, got {:?} and {:?}",
+                        op.node, lhs.tpe, rhs.tpe
+                    ),
+                    op.span,
+                ));
+            }
+            e.tpe = lhs.tpe.clone();
+        }
+        Ok(())
+    })?;
+    Ok(expr)
 }
 
 #[cfg(test)]

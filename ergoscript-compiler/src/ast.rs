@@ -31,12 +31,21 @@ impl Root {
         }
     }
 
-    pub fn children(&self) -> impl Iterator<Item = Expr> {
-        self.0.children().filter_map(Expr::cast)
-    }
-
-    pub fn span(&self) -> TextRange {
-        self.0.text_range()
+    pub fn expr(&self) -> Result<Expr, AstError> {
+        // Check the complete root before casting: filtering out unsupported nodes
+        // would silently compile e.g. `f(x)` as a reference to `f`.
+        let mut nodes = self.0.children();
+        let node = nodes
+            .next()
+            .ok_or_else(|| AstError::new("Expected an expression".into(), self.0.text_range()))?;
+        if let Some(extra) = nodes.next() {
+            return Err(AstError::new(
+                "Expected a single expression".into(),
+                extra.text_range(),
+            ));
+        }
+        let span = node.text_range();
+        Expr::cast(node).ok_or_else(|| AstError::new("Unsupported expression".into(), span))
     }
 }
 
