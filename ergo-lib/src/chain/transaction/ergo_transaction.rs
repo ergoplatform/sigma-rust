@@ -65,6 +65,12 @@ pub enum TxValidationError {
     #[error("Output box size {0} > maximum {max_size}", max_size = ErgoBox::MAX_SCRIPT_SIZE)]
     /// Script size is > [ErgoBox::MAX_SCRIPT_SIZE]
     ScriptSizeExceeded(usize),
+    /// More than one data input repeats another (rule 110)
+    #[error("Data inputs repeat: {0} distinct of {1}, at most one may repeat")]
+    RepeatedDataInputs(usize, usize),
+    /// The input's value of context variable 127 repeats an earlier input's (rule 125)
+    #[error("Input {0} repeats a storage rent output index")]
+    RepeatedRentOutput(usize),
     #[error("TX context error: {0}")]
     /// Transaction Context Error
     TransactionContextError(#[from] TransactionContextError),

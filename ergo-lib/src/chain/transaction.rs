@@ -1,5 +1,6 @@
 //! Ergo transaction
 
+pub(crate) mod activated_rules;
 mod data_input;
 pub mod ergo_transaction;
 pub mod input;
