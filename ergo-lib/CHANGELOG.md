@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Correct unsigned 256-bit division in the C API and return errors for zero-modulus subtraction and inversion.
 - Return an error when `Header.check_pow` receives a compact difficulty that decodes to zero.
 - `reduce_to_crypto` sets tree version from the evaluated tree https://github.com/ergoplatform/sigma-rust/pull/875
+- `Coll.startsWith` and `Coll.endsWith` fail from height 1,951,593 on, as in sigmastate 6.0.10.
 - NiPoPoW `best_arg` rejects `m = 0` instead of looping forever https://github.com/ergoplatform/sigma-rust/pull/951
 - Remove BOM from the French BIP-39 wordlist https://github.com/ergoplatform/sigma-rust/pull/977
 - Fix `BoxValue` panic when creating very small boxes.
