@@ -344,12 +344,28 @@ pub(crate) static REVERSE_EVAL_FN: EvalFn = |_mc, _env, _ctx, obj, _args| {
     Ok(Value::from(coll.reverse()))
 };
 
-pub(crate) static STARTS_WITH_EVAL_FN: EvalFn = |_mc, _env, _ctx, obj, args| {
+/// First height at which `Coll.startsWith` and `Coll.endsWith` fail: sigmastate v6.0.10
+/// `SCollectionHelpers.StartsWithEndsWithDisableHeight`, the same on every network.
+const STARTS_ENDS_WITH_DISABLE_HEIGHT: u32 = 1_951_593;
+
+/// `SCollectionHelpers.checkPrefixOperationAllowed`: after the arguments are evaluated and before
+/// the call is charged, so a call in a branch that is not taken does not fail the script.
+fn check_prefix_operation_allowed(ctx: &Context, method: &str) -> Result<(), EvalError> {
+    if ctx.height >= STARTS_ENDS_WITH_DISABLE_HEIGHT {
+        return Err(EvalError::Misc(format!(
+            "{method} is disabled since block height {STARTS_ENDS_WITH_DISABLE_HEIGHT}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) static STARTS_WITH_EVAL_FN: EvalFn = |_mc, _env, ctx, obj, args| {
     let Value::Coll(coll) = obj else {
         return Err(EvalError::UnexpectedValue(format!(
             "endsWith: expected Coll, found {obj:?}"
         )));
     };
+    check_prefix_operation_allowed(ctx, "startsWith")?;
     let Some(Value::Coll(prefix)) = args.first() else {
         return Err(EvalError::UnexpectedValue(format!(
             "startsWith: expected Coll argument, found {:?}",
@@ -366,12 +382,13 @@ pub(crate) static STARTS_WITH_EVAL_FN: EvalFn = |_mc, _env, _ctx, obj, args| {
     Ok(Value::from(coll.starts_with(prefix)))
 };
 
-pub(crate) static ENDS_WITH_EVAL_FN: EvalFn = |_mc, _env, _ctx, obj, args| {
+pub(crate) static ENDS_WITH_EVAL_FN: EvalFn = |_mc, _env, ctx, obj, args| {
     let Value::Coll(coll) = obj else {
         return Err(EvalError::UnexpectedValue(format!(
             "endsWith: expected Coll, found {obj:?}"
         )));
     };
+    check_prefix_operation_allowed(ctx, "endsWith")?;
     let Some(Value::Coll(suffix)) = args.first() else {
         return Err(EvalError::UnexpectedValue(format!(
             "endsWith: expected Coll argument, found {:?}",
@@ -427,7 +444,9 @@ mod tests {
     use ergotree_ir::types::stype::SType;
     use ergotree_ir::types::stype_param::STypeVar;
 
-    use crate::eval::test_util::{eval_out_wo_ctx, try_eval_out_wo_ctx};
+    use crate::eval::test_util::{eval_out, eval_out_wo_ctx, try_eval_out, try_eval_out_wo_ctx};
+    use crate::eval::Context;
+    use sigma_test_util::force_any_val;
 
     #[test]
     fn eval_index_of() {
@@ -910,7 +929,7 @@ mod tests {
             )
             .unwrap()
             .into();
-            eval_out_wo_ctx(&mc)
+            eval_out(&mc, &ctx_at(1_951_592))
         }
         fn starts_with_byte_array(input: Vec<i8>, prefix: Vec<i8>) -> bool {
             let mc: Expr = MethodCall::new(
@@ -922,7 +941,7 @@ mod tests {
             )
             .unwrap()
             .into();
-            eval_out_wo_ctx(&mc)
+            eval_out(&mc, &ctx_at(1_951_592))
         }
         assert!(starts_with(vec![1, 2, 3], vec![1, 2]));
         assert!(starts_with(vec![1, 2, 3], vec![1, 2, 3]));
@@ -949,7 +968,7 @@ mod tests {
             )
             .unwrap()
             .into();
-            eval_out_wo_ctx(&mc)
+            eval_out(&mc, &ctx_at(1_951_592))
         }
         fn ends_with_byte_array(input: Vec<i8>, suffix: Vec<i8>) -> bool {
             let mc: Expr = MethodCall::new(
@@ -961,7 +980,7 @@ mod tests {
             )
             .unwrap()
             .into();
-            eval_out_wo_ctx(&mc)
+            eval_out(&mc, &ctx_at(1_951_592))
         }
         assert!(!ends_with(vec![1, 2, 3], vec![1, 2]));
         assert!(ends_with(vec![1, 2, 3], vec![2, 3]));
@@ -995,5 +1014,40 @@ mod tests {
         assert_eq!(get(vec![1, 2], -1), None);
         assert_eq!(get(vec![1, 2], 2), None);
         assert_eq!(get(vec![], 0), None);
+    }
+
+    /// A context at a given block height
+    fn ctx_at(height: u32) -> Context<'static> {
+        Context {
+            height,
+            ..force_any_val::<Context>()
+        }
+    }
+
+    #[test]
+    fn starts_with_and_ends_with_fail_from_height_1951593() {
+        use ergotree_ir::mir::if_op::If;
+        for method in [&*scoll::STARTS_WITH_METHOD, &*scoll::ENDS_WITH_METHOD] {
+            let call: Expr = MethodCall::new(
+                Constant::from(vec![1i64, 1]).into(),
+                method
+                    .clone()
+                    .with_concrete_types(&[(STypeVar::t(), SType::SLong)].into_iter().collect()),
+                vec![Constant::from(vec![1i64]).into()],
+            )
+            .unwrap()
+            .into();
+            assert!(eval_out::<bool>(&call, &ctx_at(1_951_592)));
+            let error = try_eval_out::<bool>(&call, &ctx_at(1_951_593)).unwrap_err();
+            assert!(error.to_string().contains("is disabled since"), "{error}");
+            // a call in the branch not taken does not fail the script
+            let not_taken: Expr = If {
+                condition: Box::new(Constant::from(true).into()),
+                true_branch: Box::new(Constant::from(true).into()),
+                false_branch: Box::new(call),
+            }
+            .into();
+            assert!(eval_out::<bool>(&not_taken, &ctx_at(1_951_593)));
+        }
     }
 }
