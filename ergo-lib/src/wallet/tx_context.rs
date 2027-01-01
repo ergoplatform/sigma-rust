@@ -5,6 +5,9 @@ use hashbrown::hash_map::Entry;
 use hashbrown::HashMap;
 
 use crate::chain::ergo_state_context::ErgoStateContext;
+use crate::chain::transaction::activated_rules::{
+    verify_data_inputs_and_rent_outputs, RULES_110_125_ACTIVATION_HEIGHT,
+};
 use crate::chain::transaction::ergo_transaction::{ErgoTransaction, TxValidationError};
 use crate::chain::transaction::{verify_tx_input_proof, Transaction, TransactionError};
 use crate::ergotree_ir::chain::ergo_box::BoxId;
@@ -159,6 +162,9 @@ impl TransactionContext<Transaction> {
         let in_assets = extract_assets(self.boxes_to_spend.iter().map(|b| &b.tokens))?;
         let out_assets = extract_assets(self.spending_tx.outputs.iter().map(|b| &b.tokens))?;
         verify_assets(self.spending_tx.inputs_ids(), in_assets, out_assets)?;
+        if state_context.pre_header.height >= RULES_110_125_ACTIVATION_HEIGHT {
+            verify_data_inputs_and_rent_outputs(&self.spending_tx)?;
+        }
         // Verify input proofs. This is usually the most expensive check so it's done last
         let bytes_to_sign = self.spending_tx.bytes_to_sign()?;
         let mut context = make_context(state_context, self, 0)?;
