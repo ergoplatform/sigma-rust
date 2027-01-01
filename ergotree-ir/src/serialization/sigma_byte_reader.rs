@@ -14,6 +14,11 @@ use sigma_ser::vlq_encode::ReadSigmaVlqExt;
 /// (sigmastate `SigmaConstants.MaxTreeDepth`, the default `maxTreeDepth` of every reader)
 pub const MAX_TREE_DEPTH: usize = 110;
 
+/// Maximum nesting depth of a deserialized type descriptor: 0 for the outermost type,
+/// one more for every type read inside another (sigmastate v6.0.7
+/// `SigmaConstants.MaxTypeDepth`, `TypeSerializer.deserialize`)
+pub const MAX_TYPE_DEPTH: usize = 8;
+
 /// Implementation of SigmaByteRead
 pub struct SigmaByteReader<R> {
     inner: R,

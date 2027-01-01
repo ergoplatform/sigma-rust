@@ -258,9 +258,22 @@ mod depth_limit_tests {
     //! `CoreDataSerializer.deserialize`, `CoreDataSerializer.scala:94-148`), up to
     //! `MaxTreeDepth` = 110 per reader. A constant read on its own, as a segregated
     //! tree constant is, counts data levels only.
+    //!
+    //! The reference bounds the nesting of a type descriptor separately (sigmastate
+    //! v6.0.7 `SigmaConstants.MaxTypeDepth` = 8), and `Coll^n[Byte]` as `coll_n_byte`
+    //! writes it passes that bound only up to n = 10. So the tests below start the
+    //! reader near `MaxTreeDepth` and reach it with such a value.
     use crate::mir::constant::Constant;
+    use crate::serialization::sigma_byte_reader::{from_bytes, SigmaByteRead};
     use crate::serialization::{SigmaParsingError, SigmaSerializable};
     use alloc::vec::Vec;
+
+    /// Parse `bytes` as a constant on a reader already `level` levels deep.
+    fn parse_at_level(level: usize, bytes: &[u8]) -> Result<Constant, SigmaParsingError> {
+        let mut r = from_bytes(bytes);
+        r.set_level(level).unwrap();
+        Constant::sigma_parse(&mut r)
+    }
 
     /// `Coll^n[Byte]` constant (n ≥ 2): type `0c`×(n−2) `1a`, data `01`×(n−1) `00`.
     fn coll_n_byte(n: usize) -> Vec<u8> {
@@ -292,20 +305,16 @@ mod depth_limit_tests {
     #[test]
     fn nested_coll_of_bytes_reaches_exactly_max_tree_depth() {
         // Coll[Byte] reads its bytes in bulk, so Coll^n[Byte] takes n levels.
-        assert!(Constant::sigma_parse_bytes(&coll_n_byte(110)).is_ok());
-        assert!(depth_exceeded(Constant::sigma_parse_bytes(&coll_n_byte(
-            111
-        ))));
+        assert!(parse_at_level(100, &coll_n_byte(10)).is_ok());
+        assert!(depth_exceeded(parse_at_level(101, &coll_n_byte(10))));
     }
 
     #[test]
     fn each_element_of_a_non_byte_coll_is_one_more_level() {
         // Coll[Int] reads each element as a data value: one level past the collection.
-        assert!(Constant::sigma_parse_bytes(&coll_n_int(109, true)).is_ok());
-        assert!(depth_exceeded(Constant::sigma_parse_bytes(&coll_n_int(
-            110, true
-        ))));
+        assert!(parse_at_level(100, &coll_n_int(9, true)).is_ok());
+        assert!(depth_exceeded(parse_at_level(100, &coll_n_int(10, true))));
         // An empty innermost Coll[Int] reads no element.
-        assert!(Constant::sigma_parse_bytes(&coll_n_int(110, false)).is_ok());
+        assert!(parse_at_level(100, &coll_n_int(10, false)).is_ok());
     }
 }

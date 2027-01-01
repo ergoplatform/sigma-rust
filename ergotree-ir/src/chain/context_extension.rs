@@ -425,6 +425,11 @@ mod depth_limit_tests {
     //! `ContextExtension.scala:61`), so a value takes one value level
     //! (`ValueSerializer.deserialize`, `ValueSerializer.scala:396-409`) on top of its
     //! data levels, up to `MaxTreeDepth` = 110 per reader.
+    //!
+    //! The reference bounds the nesting of a type descriptor separately (sigmastate
+    //! v6.0.7 `SigmaConstants.MaxTypeDepth` = 8), and `Coll^n[Byte]` as `coll_n_byte`
+    //! writes it passes that bound only up to n = 10. So the tests below start the
+    //! reader near `MaxTreeDepth` and reach it with such a value.
     use super::*;
     use crate::chain::ergo_box::box_value::BoxValue;
     use crate::chain::ergo_box::{ErgoBox, NonMandatoryRegisters};
@@ -432,6 +437,7 @@ mod depth_limit_tests {
     use crate::ergo_tree::ErgoTree;
     use crate::has_opcode::HasStaticOpCode;
     use crate::serialization::op_code::OpCode;
+    use crate::serialization::sigma_byte_reader::{from_bytes, SigmaByteRead};
     use crate::serialization::sigma_byte_writer::SigmaByteWriter;
     use crate::sigma_protocol::sigma_boolean::cand::Cand;
     use alloc::vec::Vec;
@@ -500,12 +506,20 @@ mod depth_limit_tests {
         matches!(r, Err(SigmaParsingError::DeserializeCallDepthExceeded(111)))
     }
 
+    /// Parse `bytes` as an extension on a reader already `level` levels deep.
+    fn parse_at_level(level: usize, bytes: &[u8]) -> Result<ContextExtension, SigmaParsingError> {
+        let mut r = from_bytes(bytes);
+        r.set_level(level).unwrap();
+        ContextExtension::sigma_parse(&mut r)
+    }
+
     #[test]
     fn extension_value_takes_a_value_level() {
         // Coll^n[Byte]: a value level and n data levels.
-        assert!(ContextExtension::sigma_parse_bytes(&extension(coll_n_byte(109))).is_ok());
-        assert!(depth_exceeded(ContextExtension::sigma_parse_bytes(
-            &extension(coll_n_byte(110))
+        assert!(parse_at_level(100, &extension(coll_n_byte(9))).is_ok());
+        assert!(depth_exceeded(parse_at_level(
+            100,
+            &extension(coll_n_byte(10))
         )));
     }
 
@@ -526,9 +540,7 @@ mod depth_limit_tests {
             let value = box_with_deep_tree_constant(n);
             extension(value.sigma_serialize_bytes().unwrap())
         };
-        assert!(ContextExtension::sigma_parse_bytes(&ext_bytes(108)).is_ok());
-        assert!(depth_exceeded(ContextExtension::sigma_parse_bytes(
-            &ext_bytes(109)
-        )));
+        assert!(parse_at_level(100, &ext_bytes(8)).is_ok());
+        assert!(depth_exceeded(parse_at_level(100, &ext_bytes(9))));
     }
 }

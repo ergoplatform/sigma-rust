@@ -4,7 +4,8 @@ use super::SigmaSerializationError;
 use crate::ergo_tree::ErgoTreeVersion;
 use crate::serialization::SigmaSerializeResult;
 use crate::serialization::{
-    sigma_byte_reader::SigmaByteRead, SigmaParsingError, SigmaSerializable,
+    sigma_byte_reader::{SigmaByteRead, MAX_TYPE_DEPTH},
+    SigmaParsingError, SigmaSerializable,
 };
 use crate::types::stuple;
 use crate::types::stype::SType;
@@ -178,13 +179,31 @@ impl SType {
         r: &mut R,
         c: u8,
     ) -> Result<Self, SigmaParsingError> {
+        Self::parse_with_tag_at(r, c, 0)
+    }
+
+    /// Parse a type nested `depth` type descriptors deep. A depth above [`MAX_TYPE_DEPTH`]
+    /// fails the parse before a byte of it is read (sigmastate `TypeSerializer.deserialize(r, depth)`).
+    fn parse_at<R: SigmaByteRead>(r: &mut R, depth: usize) -> Result<Self, SigmaParsingError> {
+        if depth > MAX_TYPE_DEPTH {
+            return Err(SigmaParsingError::TypeDepthExceeded(depth));
+        }
+        let c = r.get_u8()?;
+        Self::parse_with_tag_at(r, c, depth)
+    }
+
+    fn parse_with_tag_at<R: SigmaByteRead>(
+        r: &mut R,
+        c: u8,
+        depth: usize,
+    ) -> Result<Self, SigmaParsingError> {
         use SType::*;
         if c < TypeCode::TUPLE_TYPECODE {
             let (container, embeddable) = TypeCode::unpack_tag(c)?;
             let mut stype = || {
                 embeddable
                     .map(|e| e.get_embeddable_type(r.tree_version()))
-                    .unwrap_or_else(|| SType::sigma_parse(r))
+                    .unwrap_or_else(|| SType::parse_at(r, depth + 1))
             };
             Ok(match container {
                 None => {
@@ -198,26 +217,27 @@ impl SType {
                 Some(TypeCode::NESTED_COLL) => SColl(SColl(stype()?.into()).into()),
                 Some(TypeCode::OPTION) => SOption(stype()?.into()),
                 Some(TypeCode::OPTION_COLL) => SOption(SColl(stype()?.into()).into()),
-                Some(TypeCode::TUPLE_PAIR1) => {
-                    STuple(stuple::STuple::pair(stype()?, SType::sigma_parse(r)?))
-                }
+                Some(TypeCode::TUPLE_PAIR1) => STuple(stuple::STuple::pair(
+                    stype()?,
+                    SType::parse_at(r, depth + 1)?,
+                )),
                 Some(TypeCode::TUPLE_PAIR2) if embeddable.is_none() => {
                     STuple(stuple::STuple::triple(
                         stype()?,
-                        SType::sigma_parse(r)?,
-                        SType::sigma_parse(r)?,
+                        SType::parse_at(r, depth + 1)?,
+                        SType::parse_at(r, depth + 1)?,
                     ))
                 }
                 Some(TypeCode::TUPLE_PAIR2) => {
                     let stype = stype()?;
-                    STuple(stuple::STuple::pair(SType::sigma_parse(r)?, stype))
+                    STuple(stuple::STuple::pair(SType::parse_at(r, depth + 1)?, stype))
                 }
                 Some(TypeCode::TUPLE_PAIR_SYMMETRIC) if embeddable.is_none() => {
                     STuple(stuple::STuple::quadruple(
                         stype()?,
-                        SType::sigma_parse(r)?,
-                        SType::sigma_parse(r)?,
-                        SType::sigma_parse(r)?,
+                        SType::parse_at(r, depth + 1)?,
+                        SType::parse_at(r, depth + 1)?,
+                        SType::parse_at(r, depth + 1)?,
                     ))
                 }
                 Some(TypeCode::TUPLE_PAIR_SYMMETRIC) => {
@@ -233,7 +253,7 @@ impl SType {
                     let len = r.get_u8()?;
                     let mut items = Vec::with_capacity(len as usize);
                     for _ in 0..len {
-                        items.push(SType::sigma_parse(r)?);
+                        items.push(SType::parse_at(r, depth + 1)?);
                     }
                     STuple(stuple::STuple::try_from(items)?)
                 }
@@ -252,13 +272,13 @@ impl SType {
                 TypeCode::SFUNC if r.tree_version() >= ErgoTreeVersion::V3 => {
                     let t_dom_len = r.get_u8()?;
                     let t_dom = (0..t_dom_len)
-                        .map(|_| SType::sigma_parse(r))
+                        .map(|_| SType::parse_at(r, depth + 1))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let t_range = SType::sigma_parse(r)?;
+                    let t_range = SType::parse_at(r, depth + 1)?;
                     let tpe_params_len = r.get_u8()?;
                     let mut tpe_params = vec![];
                     for _ in 0..tpe_params_len {
-                        let tpe = SType::sigma_parse(r)?;
+                        let tpe = SType::parse_at(r, depth + 1)?;
                         if let SType::STypeVar(typevar) = tpe {
                             tpe_params.push(STypeParam { ident: typevar });
                         } else {
@@ -576,5 +596,132 @@ mod tests {
             };
             roundtrip_new_feature(&SType::SFunc(sfunc), ErgoTreeVersion::V3);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod depth_limit_tests {
+    //! JVM parity: a type descriptor nests at most `MaxTypeDepth` = 8 deep, counted
+    //! per nested `deserialize` call and checked before the nested type's first byte
+    //! is read (sigmastate v6.0.7 `TypeSerializer.deserialize(r, depth)`,
+    //! `SigmaConstants.MaxTypeDepth`).
+    use super::*;
+    use alloc::vec::Vec;
+
+    fn depth_exceeded(r: Result<SType, SigmaParsingError>) -> bool {
+        matches!(r, Err(SigmaParsingError::TypeDepthExceeded(9)))
+    }
+
+    /// `Coll^n[Any]`: `0c`×n then `61`. The innermost type is read `n` calls deep.
+    fn coll_n_any(n: usize) -> Vec<u8> {
+        let mut bytes = vec![0x0c; n];
+        bytes.push(0x61);
+        bytes
+    }
+
+    #[test]
+    fn nested_collection_types_reach_exactly_max_type_depth() {
+        assert!(SType::sigma_parse_bytes(&coll_n_any(8)).is_ok());
+        assert!(depth_exceeded(SType::sigma_parse_bytes(&coll_n_any(9))));
+    }
+
+    #[test]
+    fn a_type_too_deep_fails_before_its_code_is_read() {
+        // `0c`×9 `61`: the nine collection codes are read, the code after them is not.
+        use crate::serialization::sigma_byte_reader::from_bytes;
+        use sigma_ser::vlq_encode::ReadSigmaVlqExt;
+        let mut r = from_bytes(coll_n_any(9));
+        assert!(depth_exceeded(SType::sigma_parse(&mut r)));
+        assert_eq!(r.get_u8().unwrap(), 0x61);
+    }
+
+    #[test]
+    fn every_constructor_counts_a_type_read_inside_it_one_deeper() {
+        // Each row is a type with `Coll^n[Any]` in one of its places, as the bytes before
+        // and after it: option (`24`), option of collection (`30`), a pair with an
+        // embeddable first (`3c` + Int) or second (`48` + Int) item, and each item of a
+        // triple (`48`), a quadruple (`54`) and a general tuple (`60 02`).
+        let cases: [(&[u8], &[u8]); 13] = [
+            (&[0x24], &[]),
+            (&[0x30], &[]),
+            (&[0x3c + 4], &[]),
+            (&[0x48 + 4], &[]),
+            (&[0x48], &[0x04, 0x04]),
+            (&[0x48, 0x04], &[0x04]),
+            (&[0x48, 0x04, 0x04], &[]),
+            (&[0x54], &[0x04, 0x04, 0x04]),
+            (&[0x54, 0x04], &[0x04, 0x04]),
+            (&[0x54, 0x04, 0x04], &[0x04]),
+            (&[0x54, 0x04, 0x04, 0x04], &[]),
+            (&[0x60, 0x02], &[0x04]),
+            (&[0x60, 0x02, 0x04], &[]),
+        ];
+        for (before, after) in cases {
+            let around = |n: usize| [before, &coll_n_any(n), after].concat();
+            assert!(
+                SType::sigma_parse_bytes(&around(7)).is_ok(),
+                "{before:02x?}"
+            );
+            assert!(
+                depth_exceeded(SType::sigma_parse_bytes(&around(8))),
+                "{before:02x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_function_type_counts_its_domain_range_and_type_parameters_one_deeper() {
+        // `(Coll^n[Any]) => Int` and `(Int) => Coll^n[Any]`, read as a v3 tree reads them.
+        use crate::serialization::sigma_byte_reader::from_bytes;
+        let parse = |bytes: Vec<u8>| {
+            from_bytes(bytes).with_tree_version(ErgoTreeVersion::V3, SType::sigma_parse)
+        };
+        let domain = |n: usize| [&[0x70, 0x01][..], &coll_n_any(n), &[0x04, 0x00]].concat();
+        let range = |n: usize| [&[0x70, 0x01, 0x04][..], &coll_n_any(n), &[0x00]].concat();
+        for f in [domain, range] {
+            assert!(parse(f(7)).is_ok());
+            assert!(depth_exceeded(parse(f(8))));
+        }
+        // A type parameter must be a type variable, but it is read as any type first:
+        // `() => Int` with one type parameter that is again such a function, n of them.
+        // The k-th is read k - 1 deep and its range k deep, so nine are refused for
+        // their depth; with eight, the innermost is read and refused for not being a
+        // type variable.
+        let in_type_parameter = |n: usize| {
+            [
+                [0x70, 0x00, 0x04, 0x01].repeat(n - 1),
+                vec![0x70, 0x00, 0x04, 0x00],
+            ]
+            .concat()
+        };
+        assert!(matches!(
+            parse(in_type_parameter(8)),
+            Err(SigmaParsingError::Misc(_))
+        ));
+        assert!(depth_exceeded(parse(in_type_parameter(9))));
+    }
+
+    #[test]
+    fn nested_collection_code_is_one_call_for_two_collections() {
+        // `18` is Coll[Coll[_]] read in one call, so 8 of them (Coll^16) still fit.
+        let nested = |n: usize| [vec![0x18; n], vec![0x61]].concat();
+        assert!(SType::sigma_parse_bytes(&nested(8)).is_ok());
+        assert!(depth_exceeded(SType::sigma_parse_bytes(&nested(9))));
+    }
+
+    #[test]
+    fn type_nested_far_past_the_limit_is_an_error_on_a_small_stack() {
+        // Without the limit each nested type is a native stack frame.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                assert!(depth_exceeded(SType::sigma_parse_bytes(&coll_n_any(
+                    1_000_000
+                ))))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
